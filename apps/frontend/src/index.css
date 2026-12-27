@@ -1,0 +1,20 @@
+:root {
+  font-family: system-ui, 'Segoe UI', sans-serif;
+  color-scheme: dark;
+  color: #eef2ff;
+  background: #10131d;
+  font-size: 16px;
+  line-height: 1.5;
+  font-synthesis: none;
+  --surface: #181e2c;
+  --border: #30394f;
+  --muted: #aab5cb;
+  --accent: #b7c8ff;
+  --selected: #273558;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+h1, h2, p { margin: 0; }
