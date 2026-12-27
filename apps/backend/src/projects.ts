@@ -27,6 +27,10 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
         ready INTEGER NOT NULL DEFAULT 0,
         UNIQUE (project_id, session_id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS project_toolchains (
+        project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
+        profile TEXT NOT NULL CHECK (profile IN ('node24', 'python311'))
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS project_rules (
         project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
         rules TEXT NOT NULL
@@ -59,6 +63,8 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
   const insertWorkspace = database.prepare('INSERT INTO project_workspaces (id, project_id, session_id) VALUES (?, ?, ?)')
   const activateWorkspace = database.prepare('UPDATE project_workspaces SET ready = 1 WHERE id = ?')
   const deleteWorkspace = database.prepare('DELETE FROM project_workspaces WHERE id = ?')
+  const getToolchain = database.prepare('SELECT profile FROM project_toolchains WHERE project_id = ?')
+  const saveToolchain = database.prepare('INSERT INTO project_toolchains VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET profile = excluded.profile')
   const getRules = database.prepare('SELECT rules FROM project_rules WHERE project_id = ?')
   const saveRules = database.prepare('INSERT INTO project_rules VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET rules = excluded.rules')
   const getChecks = database.prepare('SELECT commands FROM project_checks WHERE project_id = ?')
@@ -79,6 +85,12 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
     },
     deleteWorkspace(id: string) {
       deleteWorkspace.run(id)
+    },
+    toolchain(id: string): 'node24' | 'python311' {
+      return getToolchain.get(id)?.profile === 'python311' ? 'python311' : 'node24'
+    },
+    saveToolchain(id: string, profile: 'node24' | 'python311') {
+      saveToolchain.run(id, profile)
     },
     rules(id: string): { guidance: string; acceptance: string; writableDirectories?: string[] } {
       const row = getRules.get(id)

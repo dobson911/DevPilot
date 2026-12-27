@@ -69,3 +69,10 @@ Web Push benötigt die geschützte DevPilot-HTTPS-Adresse. Chrome/Android (FCM) 
 **Raspberry Pi.** Im DevPilot-Checkout mit installierten npm-Abhängigkeiten erzeugt `npx --no-install web-push generate-vapid-keys --json` ein VAPID-Schlüsselpaar. Speichere die erzeugten Felder `publicKey` und `privateKey` zusammen mit einem `subject` im Format `mailto:deine-adresse` in einer JSON-Datei außerhalb des Repositories. Erlaube Lesezugriff für den Backend-Dienst und setze `DEVPILOT_PUSH_VAPID_FILE` in der lokalen Compose-Konfiguration auf den absoluten Dateipfad. Ergänze bei den bisherigen Compose-Befehlen `-f infrastructure/docker/compose.notifications.yml`.
 
 Aktiviere auf dem Motorola unter **Einstellungen → Benachrichtigungen** den Empfang. Starte einen Agentenlauf, wechsle zur Startseite des Telefons und prüfe Zustellung sowie den Link zum Lauf. Bei Wechsel des VAPID-Schlüsselpaars sollten die Geräte ihre Browser-Benachrichtigungen für die DevPilot-Adresse löschen und erneut anmelden.
+
+
+## ARM64-Projektprofile
+
+In **Projektlaufzeit** stehen Node.js 24 und Python 3.11 zur Auswahl. Beide Toolchains stammen aus demselben ARM64-Image. Der Container erhält das ausgewählte Profil über `DEVPILOT_TOOLCHAIN`. Jeder Lauf erhält einen frischen Paketcache im RAM mit 48 MiB Obergrenze.
+
+Abhängigkeiten vor dem Lauf beziehen und im Projekt verfügbar machen. Node-Projekte können bereitgestellte npm-Tarballs über `npm cache add ./vendor/paket.tgz` in den aktuellen Cache laden und anschließend `npm ci --offline` ausführen. Für Python beispielsweise `python3 -m venv .venv` und `.venv/bin/pip install --no-index --find-links vendor/wheels -r requirements.txt` verwenden. Die Archive müssen zum Zielsystem ARM64 passen und alle benötigten transitiven Abhängigkeiten abdecken.

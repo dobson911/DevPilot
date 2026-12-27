@@ -112,6 +112,22 @@ assert.equal(await readFile(join(project, 'test-output.txt'), 'utf8'), 'ok')
 assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'stale')
 await assert.rejects(readFile(join(project, 'temporary.txt')), { code: 'ENOENT' })
 
+const pythonRuntime = createProjectRuntime(base, { uid: process.getuid(), gid: process.getgid() },
+  undefined, undefined, () => 'python311')
+const python = await pythonRuntime.execute({
+  projectId, command: ['python3', '-c', `
+import os, sys
+assert sys.version_info[:2] == (3, 11)
+assert os.environ['DEVPILOT_TOOLCHAIN'] == 'python311'
+assert os.environ['PIP_NO_INDEX'] == '1'
+with open('/pkg-cache/test', 'w') as cached:
+    cached.write('warm')
+`],
+})
+assert.equal(python.exitCode, 0)
+const freshCache = await pythonRuntime.execute({ projectId, command: ['test', '!', '-e', '/pkg-cache/test'] })
+assert.equal(freshCache.exitCode, 0)
+
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)
 

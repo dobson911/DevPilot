@@ -60,6 +60,7 @@ export function createProjectRuntime(
   identity: { uid: number; gid: number },
   profile: RuntimeProfile = { kind: 'offline' },
   resolveWorkspace: (id: string) => { projectId: string } | undefined = () => undefined,
+  toolchain: (id: string) => 'node24' | 'python311' = () => 'node24',
 ) {
   if (!Number.isSafeInteger(identity.uid) || identity.uid <= 0 ||
       !Number.isSafeInteger(identity.gid) || identity.gid <= 0) {
@@ -111,6 +112,12 @@ export function createProjectRuntime(
         const writable = directories ? await writableMounts(path, directories, workdir) : []
         const source = '"source=' + path.replaceAll('"', '""') + '"'
         const image = profile.kind === 'offline' ? 'devpilot-project:local' : `devpilot-${profile.kind}:local`
+        const selectedToolchain = toolchain(owner?.projectId ?? projectId)
+        const cacheEnvironment = [
+          '--env', 'DEVPILOT_TOOLCHAIN=' + selectedToolchain,
+          '--env', 'npm_config_cache=/pkg-cache/npm', '--env', 'npm_config_offline=true',
+          '--env', 'PIP_CACHE_DIR=/pkg-cache/pip', '--env', 'PIP_NO_INDEX=1',
+        ]
         const network = profile.kind === 'offline' ? 'none' : profile.network
         const gatewayEnvironment = profile.kind === 'codex' ? [
           '--env', 'OPENAI_BASE_URL=http://devpilot-model-gateway:8080/v1',
@@ -133,7 +140,8 @@ export function createProjectRuntime(
           '--cap-drop=ALL', '--security-opt=no-new-privileges', '--network', network,
           '--cpus=1', '--memory=512m', '--memory-swap=512m', '--pids-limit=96',
           '--log-driver=none', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,mode=1777',
-          '--env', 'HOME=/tmp', ...gatewayEnvironment, ...(owner ? ['--env', 'DEVPILOT_LINKED_WORKTREE=1'] : []), '--workdir', workdir,
+          '--tmpfs', `/pkg-cache:rw,nosuid,nodev,noexec,size=48m,mode=0700,uid=${identity.uid},gid=${identity.gid}`,
+          '--env', 'HOME=/tmp', ...cacheEnvironment, ...gatewayEnvironment, ...(owner ? ['--env', 'DEVPILOT_LINKED_WORKTREE=1'] : []), '--workdir', workdir,
           '--mount', `type=bind,${source},target=${workdir}${directories ? ',readonly,bind-recursive=disabled' : ''}`, ...extraMounts, ...writable,
           ...(input === undefined ? [] : ['--interactive']), '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
         ], { timeout: controlTimeout, windowsHide: true })

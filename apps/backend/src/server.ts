@@ -87,10 +87,10 @@ const projectIdentity = {
 if (agentNetwork) await assertRootlessDocker()
 const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
 const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
-  { kind: 'codex', network: agentNetwork }, projects.workspace))] : []
+  { kind: 'codex', network: agentNetwork }, projects.workspace, projects.toolchain))] : []
 if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
-    { kind: 'claude', network: agentNetwork }, projects.workspace)))
+    { kind: 'claude', network: agentNetwork }, projects.workspace, projects.toolchain)))
 }
 const pushFile = process.env.DEVPILOT_PUSH_VAPID_FILE
 if (pushFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Web Push benötigt einen geschützten HTTPS-Zugang.')
@@ -104,7 +104,7 @@ const workspaceBase = (id: string) => {
   if (realpathSync(root) !== root) throw new Error('Ungültiger Worktree-Pfad.')
   return root
 }
-const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace) : undefined
+const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 const worktrees = terminalRuntime ? {
   get(id: string, sessionId: string) {
     const workspace = projects.sessionWorkspace(id, sessionId)
@@ -173,6 +173,26 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
       : { operation: 'checkpoint', phase: action, runId })
     return result.error
   } : undefined)
+
+type ToolchainRequest = { Params: { id: string }; Body: { profile: 'node24' | 'python311' } }
+app.get<ToolchainRequest>('/api/projects/:id/toolchain', async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  return { profile: projects.toolchain(id) }
+})
+app.put<ToolchainRequest>('/api/projects/:id/toolchain', {
+  schema: { body: { type: 'object', additionalProperties: false, required: ['profile'],
+    properties: { profile: { type: 'string', enum: ['node24', 'python311'] } } } },
+}, async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  const release = acquireProject(id)
+  if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
+  try {
+    projects.saveToolchain(id, request.body.profile)
+    return { profile: projects.toolchain(id) }
+  } finally { release() }
+})
 
 type RulesRequest = { Params: { id: string }; Body: { guidance: string; acceptance: string; writableDirectories?: string[] } }
 app.get<RulesRequest>('/api/projects/:id/rules', async (request, reply) => {
