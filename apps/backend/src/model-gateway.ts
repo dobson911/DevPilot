@@ -8,14 +8,23 @@ import { pathToFileURL } from 'node:url'
 const requestLimit = 2 * 1024 * 1024
 const upstream = 'https://api.openai.com'
 
-export function createModelGateway({ apiKey, request = fetch }: { apiKey: string; request?: typeof fetch }) {
+export function createModelGateway({ apiKey, anthropicKey, request = fetch }: { apiKey: string; anthropicKey?: string; request?: typeof fetch }) {
   if (!apiKey.trim()) throw new Error('Der Modell-Gateway benötigt einen serverseitigen API-Schlüssel.')
   let active = 0
 
   return createServer(async (incoming, outgoing) => {
-    const models = incoming.method === 'GET' && incoming.url === '/v1/models'
-    const responses = incoming.method === 'POST' && incoming.url === '/v1/responses'
-    if (!models && !responses) { outgoing.writeHead(404).end(); return }
+    const path = incoming.url ?? ''
+    if (!path.startsWith('/') || path.startsWith('//')) { outgoing.writeHead(400).end(); return }
+    const url = new URL('http://localhost' + path)
+    const models = incoming.method === 'GET' && url.pathname === '/v1/models'
+    const responses = incoming.method === 'POST' && url.pathname === '/v1/responses'
+    const anthropic = Boolean(anthropicKey) && incoming.method === 'POST' &&
+      ['/anthropic/v1/messages', '/anthropic/v1/messages/count_tokens'].includes(url.pathname)
+    if (!models && !responses && !anthropic) { outgoing.writeHead(404).end(); return }
+    const post = responses || anthropic
+    const target = anthropic
+      ? 'https://api.anthropic.com' + url.pathname.slice('/anthropic'.length) + (url.searchParams.get('beta') === 'true' ? '?beta=true' : '')
+      : upstream + url.pathname
     if (active >= 2) { outgoing.writeHead(429).end(); return }
 
     const disconnect = new AbortController()
@@ -25,7 +34,7 @@ export function createModelGateway({ apiKey, request = fetch }: { apiKey: string
     try {
       const chunks: Buffer[] = []
       let size = 0
-      if (responses) {
+      if (post) {
         for await (const chunk of incoming) {
           size += chunk.length
           if (size > requestLimit) {
@@ -36,10 +45,19 @@ export function createModelGateway({ apiKey, request = fetch }: { apiKey: string
         }
       }
 
-      const response = await request(upstream + incoming.url, {
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      if (anthropic && anthropicKey) {
+        headers.set('x-api-key', anthropicKey)
+        headers.set('anthropic-version', '2023-06-01')
+        const beta = incoming.headers['anthropic-beta']
+        if (typeof beta === 'string' && beta.length <= 512) headers.set('anthropic-beta', beta)
+      } else {
+        headers.set('Authorization', 'Bearer ' + apiKey)
+      }
+      const response = await request(target, {
         method: incoming.method,
-        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-        body: responses ? Buffer.concat(chunks).toString('utf8') : undefined,
+        headers,
+        body: post ? Buffer.concat(chunks).toString('utf8') : undefined,
         redirect: 'error',
         signal,
       })
@@ -64,6 +82,8 @@ export function createModelGateway({ apiKey, request = fetch }: { apiKey: string
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const keyFile = process.env.DEVPILOT_OPENAI_API_KEY_FILE
   const apiKey = keyFile ? readFileSync(keyFile, 'utf8').trim() : process.env.OPENAI_API_KEY ?? ''
-  const gateway = createModelGateway({ apiKey })
+  const anthropicFile = process.env.DEVPILOT_ANTHROPIC_API_KEY_FILE
+  const anthropicKey = anthropicFile ? readFileSync(anthropicFile, 'utf8').trim() : undefined
+  const gateway = createModelGateway({ apiKey, anthropicKey })
   gateway.listen(8080, process.env.DEVPILOT_GATEWAY_HOST ?? '127.0.0.1')
 }

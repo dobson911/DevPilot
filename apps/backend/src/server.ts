@@ -6,6 +6,7 @@ import { registerAccess } from './access.js'
 import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
 import { createCodexAgent } from './codex-agent.js'
+import { createClaudeAgent } from './claude-agent.js'
 import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText } from './project-files.js'
@@ -47,6 +48,10 @@ if (agentNetwork) await assertRootlessDocker()
 const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
 const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
   { kind: 'codex', network: agentNetwork }))] : []
+if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
+  agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
+    { kind: 'claude', network: agentNetwork })))
+}
 registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)), agents, access.authorized)
 app.addHook('onClose', async () => projects.close())
 

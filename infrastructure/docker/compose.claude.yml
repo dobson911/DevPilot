@@ -1,0 +1,12 @@
+services:
+  backend:
+    environment:
+      DEVPILOT_ENABLE_CLAUDE: "true"
+  model-gateway:
+    environment:
+      DEVPILOT_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+    secrets: [anthropic_api_key]
+
+secrets:
+  anthropic_api_key:
+    file: "${DEVPILOT_ANTHROPIC_API_KEY_FILE:?Set the absolute Anthropic key file path}"

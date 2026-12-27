@@ -167,7 +167,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
         }}>
           <label htmlFor="agent-model">KI-Agent</label>
           <select id="agent-model" value={agentId} onChange={event => setAgentId(event.target.value)} required>
-            {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === 'codex' ? 'Codex' : agent.id}</option>)}
+            {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === 'codex' ? 'Codex' : agent.id === 'claude' ? 'Claude Code' : agent.id}</option>)}
           </select>
           <label htmlFor="agent-prompt">Aufgabe</label>
           <textarea id="agent-prompt" rows={4} maxLength={16000}

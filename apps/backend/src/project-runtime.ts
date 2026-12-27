@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { projectIdPattern } from './projects.js'
 
 const docker = promisify(execFile)
-type RuntimeProfile = { kind: 'offline' } | { kind: 'codex'; network: string }
+type RuntimeProfile = { kind: 'offline' } | { kind: 'codex' | 'claude'; network: string }
 const controlTimeout = 15000
 
 export async function assertRootlessDocker() {
@@ -58,17 +58,21 @@ export function createProjectRuntime(
           throw new Error('Das Projektverzeichnis ist kein regulärer Ordner.')
         }
         const source = '"source=' + path.replaceAll('"', '""') + '"'
-        const image = profile.kind === 'codex' ? 'devpilot-codex:local' : 'devpilot-project:local'
-        const network = profile.kind === 'codex' ? profile.network : 'none'
+        const image = profile.kind === 'offline' ? 'devpilot-project:local' : `devpilot-${profile.kind}:local`
+        const network = profile.kind === 'offline' ? 'none' : profile.network
         const gatewayEnvironment = profile.kind === 'codex' ? [
           '--env', 'OPENAI_BASE_URL=http://devpilot-model-gateway:8080/v1',
           '--env', 'OPENAI_API_KEY=devpilot-gateway',
+        ] : profile.kind === 'claude' ? [
+          '--env', 'ANTHROPIC_BASE_URL=http://devpilot-model-gateway:8080/anthropic',
+          '--env', 'ANTHROPIC_API_KEY=devpilot-gateway',
+          '--env', 'DISABLE_AUTOUPDATER=1',
         ] : []
-        if (profile.kind === 'codex') {
+        if (profile.kind !== 'offline') {
           const { stdout } = await docker('docker', ['network', 'inspect', '--format', '{{.Internal}}', '--', network], {
             timeout: controlTimeout, windowsHide: true,
           })
-          if (stdout.trim() !== 'true') throw new Error('Codex benötigt ein internes Docker-Netzwerk.')
+          if (stdout.trim() !== 'true') throw new Error('Der Agent benötigt ein internes Docker-Netzwerk.')
         }
 
         await docker('docker', [
