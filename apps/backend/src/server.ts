@@ -2,6 +2,8 @@ import { fileURLToPath } from 'node:url'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
 import { registerRunEvents } from './run-events.js'
+import { createCodexAgent } from './codex-agent.js'
+import { createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText } from './project-files.js'
 
@@ -22,7 +24,12 @@ app.get("/api/health", async () => {
 
 const dataDirectory = process.env.DEVPILOT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url))
 const projects = openProjects(dataDirectory)
-registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)))
+const agentNetwork = process.env.DEVPILOT_AGENT_NETWORK
+const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, {
+  uid: Number(process.env.DEVPILOT_PROJECT_UID ?? process.getuid?.() ?? 1000),
+  gid: Number(process.env.DEVPILOT_PROJECT_GID ?? process.getgid?.() ?? 1000),
+}, { kind: 'codex', network: agentNetwork }))] : []
+registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)), agents)
 app.addHook('onClose', async () => projects.close())
 
 app.get('/api/projects', async () => projects.list())

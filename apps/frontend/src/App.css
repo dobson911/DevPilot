@@ -150,7 +150,7 @@ button.action { font: inherit; font-weight: 600; cursor: pointer; }
 button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 
 .project-view, .project-form { display: grid; gap: 12px; }
-.project-form input {
+.project-form input, .project-form select, .project-form textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;

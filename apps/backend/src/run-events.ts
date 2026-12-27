@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify'
+import type { AgentAdapter } from './codex-agent.js'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -16,10 +17,13 @@ type Listener = (event: RunEvent) => void
 
 const retainedEvents = 250
 
-export function registerRunEvents(app: FastifyInstance, directory: string, projectExists: (id: string) => boolean) {
+export function registerRunEvents(
+  app: FastifyInstance, directory: string, projectExists: (id: string) => boolean, agents: AgentAdapter[] = [],
+) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
   const pending = new Set<NodeJS.Timeout>()
+  let activeAgent: { run: Run; controller: AbortController; done: Promise<void> } | undefined
 
   db.exec(`
     PRAGMA busy_timeout = 5000;
@@ -79,13 +83,17 @@ export function registerRunEvents(app: FastifyInstance, directory: string, proje
 
   app.addHook('onClose', async () => {
     for (const timer of pending) clearTimeout(timer)
+    const running = activeAgent
+    running?.controller.abort()
+    await running?.done
     db.close()
   })
 
   app.get<{ Params: { id: string } }>('/api/projects/:id/runs/latest', async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    return { run: latestRun.get(id) ?? null }
+    const run = latestRun.get(id) as Run | undefined
+    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id } : null }
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {
@@ -107,6 +115,63 @@ export function registerRunEvents(app: FastifyInstance, directory: string, proje
     schedule(900, () => publish(run, 'log', 'Live-Ausgabe geprüft.'))
     schedule(1400, () => publish(run, 'status', 'completed'))
     return reply.code(201).send(run)
+  })
+
+  app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
+
+  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string } }
+  app.post<AgentStart>('/api/projects/:id/runs', {
+    schema: {
+      body: {
+        type: 'object', required: ['agentId', 'prompt'], additionalProperties: false,
+        properties: { agentId: { type: 'string', maxLength: 40 }, prompt: { type: 'string', minLength: 1, maxLength: 16000 } },
+      },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params
+    if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+    if (activeAgent) return reply.code(409).send({ message: 'Es läuft bereits ein Agent.' })
+    const agent = agents.find(candidate => candidate.id === request.body.agentId)
+    if (!agent) return reply.code(503).send({ message: 'Dieser Agent ist noch nicht eingerichtet.' })
+    const prompt = request.body.prompt.trim()
+    if (!prompt) return reply.code(400).send({ message: 'Gib eine Aufgabe ein.' })
+
+    const run = { id: randomUUID(), projectId: id, status: 'running' }
+    insertRun.run(run.id, id, run.status, new Date().toISOString())
+    publish(run, 'status', 'running')
+    const controller = new AbortController()
+
+    const execute = async () => {
+      let status = 'completed'
+      try {
+        await agent.run({
+          projectId: id, prompt, signal: controller.signal,
+          onProgress: message => {
+            if (!controller.signal.aborted) publish(run, 'log', message.slice(0, 2048))
+          },
+        })
+      } catch {
+        status = 'failed'
+      }
+      if (controller.signal.aborted) status = 'cancelled'
+      publish(run, 'status', status)
+    }
+
+    const done = Promise.resolve().then(execute).catch(() => {
+      request.log.error('Could not persist final agent status')
+    }).finally(() => { activeAgent = undefined })
+    activeAgent = { run, controller, done }
+    return reply.code(201).send({ ...run, canCancel: true })
+  })
+
+  app.post<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/cancel', async (request, reply) => {
+    const { id, runId } = request.params
+    if (!projectExists(id) || !runById.get(runId, id)) {
+      return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
+    }
+    if (activeAgent?.run.id !== runId) return reply.code(409).send({ message: 'Der Lauf ist bereits beendet.' })
+    activeAgent.controller.abort()
+    return reply.code(202).send({ status: 'cancelling' })
   })
 
   type StreamRequest = { Params: { id: string; runId: string }; Querystring: { after?: number } }
