@@ -1,0 +1,108 @@
+import { constants } from 'node:fs'
+import { lstat, open, opendir, realpath } from 'node:fs/promises'
+import { isAbsolute, join, relative, sep } from 'node:path'
+
+const previewLimit = 256 * 1024
+const directoryLimit = 1000
+
+export class ProjectFileError extends Error {
+  constructor(public readonly statusCode: number, message: string) {
+    super(message)
+  }
+}
+
+function denied(): never {
+  throw new ProjectFileError(403, 'Dieser Pfad ist im Projekt nicht zugänglich.')
+}
+
+function isInside(root: string, target: string) {
+  const path = relative(root, target)
+  return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`)
+}
+
+function pathSegments(path: string) {
+  const segments = path === '' ? [] : path.split('/')
+  for (const segment of segments) {
+    const invalidWindowsName = process.platform === 'win32' && (
+      /[<>:"|?*]|[. ]$/u.test(segment)
+      || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(segment)
+    )
+    if (!segment || segment === '.' || segment === '..' || /[\\\u0000-\u001f\u007f]/u.test(segment) || invalidWindowsName) {
+      denied()
+    }
+  }
+  return segments
+}
+
+async function resolveProjectPath(projectsDirectory: string, projectId: string, path: string) {
+  const segments = pathSegments(path)
+  const base = await realpath(projectsDirectory)
+  const root = join(base, projectId)
+  let target = root
+
+  for (const segment of ['', ...segments]) {
+    target = join(target, segment)
+    if ((await lstat(target)).isSymbolicLink()) denied()
+  }
+
+  const canonical = await realpath(target)
+  if (!isInside(base, root) || !isInside(root, canonical)) denied()
+  return canonical
+}
+
+export async function listProjectFiles(projectsDirectory: string, projectId: string, path: string) {
+  const target = await resolveProjectPath(projectsDirectory, projectId, path)
+  const entries: { name: string; kind: 'directory' | 'file' }[] = []
+  const directory = await opendir(target)
+  let truncated = false
+
+  for await (const entry of directory) {
+    if (!entry.isDirectory() && !entry.isFile()) continue
+    if (entries.length === directoryLimit) {
+      truncated = true
+      break
+    }
+    entries.push({ name: entry.name, kind: entry.isDirectory() ? 'directory' : 'file' })
+  }
+
+  entries.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, 'de'))
+  return { entries, truncated }
+}
+
+export async function readProjectText(projectsDirectory: string, projectId: string, path: string) {
+  const target = await resolveProjectPath(projectsDirectory, projectId, path)
+  const before = await lstat(target)
+  if (!before.isFile()) throw new ProjectFileError(400, 'Wähle eine reguläre Datei aus.')
+  if (before.nlink !== 1) denied()
+
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const file = await open(target, flags)
+  try {
+    const metadata = await file.stat()
+    if (!metadata.isFile() || metadata.nlink !== 1 || metadata.dev !== before.dev || metadata.ino !== before.ino) denied()
+    if (await resolveProjectPath(projectsDirectory, projectId, path) !== target) denied()
+    if (metadata.size > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
+
+    const buffer = Buffer.alloc(previewLimit + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
+      if (bytesRead === 0) break
+      length += bytesRead
+    }
+    if (length > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
+
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length))
+    } catch {
+      throw new ProjectFileError(415, 'Die Datei enthält keinen gültigen UTF-8-Text.')
+    }
+    if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) {
+      throw new ProjectFileError(415, 'Für diese Binärdatei gibt es keine Textvorschau.')
+    }
+    return { text }
+  } finally {
+    await file.close()
+  }
+}

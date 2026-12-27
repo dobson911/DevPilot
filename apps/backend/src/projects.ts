@@ -40,6 +40,7 @@ export function openProjects(dataDirectory: string) {
   const insert = database.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)')
 
   return {
+    directory: projectDirectory,
     list: () => list.all() as Project[],
     get: (id: string) => get.get(id) as Project | undefined,
     create(name: string): Project {

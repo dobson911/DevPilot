@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import Fastify from "fastify";
 import { openProjects, projectIdPattern } from './projects.js'
+import { listProjectFiles, ProjectFileError, readProjectText } from './project-files.js'
 
 const app = Fastify({
   logger: true
@@ -38,6 +39,43 @@ app.post('/api/projects', async (request, reply) => {
   const project = projects.create(name)
   return reply.code(201).header('Location', `/api/projects/${project.id}`).send(project)
 })
+
+type ProjectFileRequest = { Params: { id: string }; Querystring: { path?: string } }
+
+const pathQuery = {
+  type: 'object',
+  properties: { path: { type: 'string', maxLength: 4096 } },
+} as const
+
+function projectFileRoute<T>(read: (directory: string, id: string, path: string) => Promise<T>) {
+  return async (request: import('fastify').FastifyRequest<ProjectFileRequest>, reply: import('fastify').FastifyReply) => {
+    const { id } = request.params
+    if (!projectIdPattern.test(id) || !projects.get(id)) {
+      return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+    }
+
+    reply.header('Cache-Control', 'no-store')
+    try {
+      return await read(projects.directory, id, request.query.path ?? '')
+    } catch (error) {
+      if (error instanceof ProjectFileError) {
+        return reply.code(error.statusCode).send({ message: error.message })
+      }
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return reply.code(404).send({ message: 'Datei oder Verzeichnis nicht gefunden.' })
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+        return reply.code(403).send({ message: 'Dieser Pfad ist im Projekt nicht zugänglich.' })
+      }
+      request.log.error({ err: error }, 'Project file request failed')
+      return reply.code(500).send({ message: 'Der Projektpfad konnte nicht gelesen werden.' })
+    }
+  }
+}
+
+app.get<ProjectFileRequest>('/api/projects/:id/files', { schema: { querystring: pathQuery } }, projectFileRoute(listProjectFiles))
+app.get<ProjectFileRequest>('/api/projects/:id/file', { schema: { querystring: pathQuery } }, projectFileRoute(readProjectText))
 
 const start = async () => {
   try {
