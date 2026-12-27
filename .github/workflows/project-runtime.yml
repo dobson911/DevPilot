@@ -27,3 +27,6 @@ jobs:
       - run: npm run build --workspace @devpilot/backend
       - run: docker build -f infrastructure/docker/project-runtime.Dockerfile -t devpilot-project:local .
       - run: node scripts/check-project-runtime.mjs
+      - run: node scripts/check-codex-adapter.mjs
+      - run: docker build -f infrastructure/docker/codex-runtime.Dockerfile -t devpilot-codex:local infrastructure/docker
+      - run: docker run --rm --network none devpilot-codex:local codex --version

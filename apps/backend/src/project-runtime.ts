@@ -6,18 +6,23 @@ import { promisify } from 'node:util'
 import { projectIdPattern } from './projects.js'
 
 const docker = promisify(execFile)
-const image = 'devpilot-project:local'
+type RuntimeProfile = { kind: 'offline' } | { kind: 'codex'; network: string }
 const controlTimeout = 15000
 
 type RunOptions = {
   projectId: string
   command: readonly [string, ...string[]]
+  input?: string
   timeoutSeconds?: number
   signal?: AbortSignal
   onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
 }
 
-export function createProjectRuntime(projectsDirectory: string, identity: { uid: number; gid: number }) {
+export function createProjectRuntime(
+  projectsDirectory: string,
+  identity: { uid: number; gid: number },
+  profile: RuntimeProfile = { kind: 'offline' },
+) {
   if (!Number.isSafeInteger(identity.uid) || identity.uid <= 0 ||
       !Number.isSafeInteger(identity.gid) || identity.gid <= 0) {
     throw new Error('Die Projektlaufzeit benötigt eine Nicht-Root-UID und -GID.')
@@ -26,7 +31,7 @@ export function createProjectRuntime(projectsDirectory: string, identity: { uid:
 
   return {
     async execute(options: RunOptions) {
-      const { projectId, command, timeoutSeconds = 120, signal, onOutput } = options
+      const { projectId, command, input, timeoutSeconds = 120, signal, onOutput } = options
       if (!projectIdPattern.test(projectId)) throw new Error('Ungültige Projekt-ID.')
       if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 900) {
         throw new Error('Laufzeit muss zwischen 1 und 900 Sekunden liegen.')
@@ -43,15 +48,28 @@ export function createProjectRuntime(projectsDirectory: string, identity: { uid:
           throw new Error('Das Projektverzeichnis ist kein regulärer Ordner.')
         }
         const source = '"source=' + path.replaceAll('"', '""') + '"'
+        const image = profile.kind === 'codex' ? 'devpilot-codex:local' : 'devpilot-project:local'
+        const network = profile.kind === 'codex' ? profile.network : 'none'
+        const gatewayEnvironment = profile.kind === 'codex' ? [
+          '--env', 'OPENAI_BASE_URL=http://devpilot-model-gateway:8080/v1',
+          '--env', 'OPENAI_API_KEY=devpilot-gateway',
+        ] : []
+        if (profile.kind === 'codex') {
+          const { stdout } = await docker('docker', ['network', 'inspect', '--format', '{{.Internal}}', '--', network], {
+            timeout: controlTimeout, windowsHide: true,
+          })
+          if (stdout.trim() !== 'true') throw new Error('Codex benötigt ein internes Docker-Netzwerk.')
+        }
+
         await docker('docker', [
           'create', '--pull=never', '--name', name, '--label', 'devpilot.project=' + projectId,
           '--user', `${identity.uid}:${identity.gid}`, '--init', '--read-only',
-          '--cap-drop=ALL', '--security-opt=no-new-privileges', '--network=none',
+          '--cap-drop=ALL', '--security-opt=no-new-privileges', '--network', network,
           '--cpus=1', '--memory=512m', '--memory-swap=512m', '--pids-limit=96',
           '--log-driver=none', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,mode=1777',
-          '--env', 'HOME=/tmp', '--workdir', '/workspace',
+          '--env', 'HOME=/tmp', ...gatewayEnvironment, '--workdir', '/workspace',
           '--mount', `type=bind,${source},target=/workspace`,
-          '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
+          ...(input === undefined ? [] : ['--interactive']), '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
         ], { timeout: controlTimeout, windowsHide: true })
         created = true
         signal?.throwIfAborted()
@@ -63,14 +81,19 @@ export function createProjectRuntime(projectsDirectory: string, identity: { uid:
         const timer = setTimeout(() => controller.abort(new Error('Laufzeit überschritten.')), (timeoutSeconds + 8) * 1000)
         try {
           const exitCode = await new Promise<number>((resolve, reject) => {
-            const child = spawn('docker', ['start', '--attach', name], {
-              stdio: ['ignore', 'pipe', 'pipe'],
+            const attach = ['start', '--attach', ...(input === undefined ? [] : ['--interactive']), name]
+            const child = spawn('docker', attach, {
+              stdio: ['pipe', 'pipe', 'pipe'],
               signal: controller.signal,
               windowsHide: true,
             })
             child.stdout.setEncoding('utf8').on('data', chunk => onOutput?.('stdout', chunk))
             child.stderr.setEncoding('utf8').on('data', chunk => onOutput?.('stderr', chunk))
             child.once('error', reject)
+            child.stdin.on('error', error => {
+              if ((error as NodeJS.ErrnoException).code !== 'EPIPE') reject(error)
+            })
+            child.stdin.end(input)
             child.once('close', code => resolve(code ?? 1))
           })
           controller.signal.throwIfAborted()
