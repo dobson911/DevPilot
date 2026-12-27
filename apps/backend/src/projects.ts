@@ -20,6 +20,10 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
         name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
         created_at TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS project_checks (
+        project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
+        commands TEXT NOT NULL
+      ) STRICT;
     `)
     const known = new Set(database.prepare('SELECT id FROM projects').all().map(row => row.id))
     // A crash before COMMIT can leave an empty directory. Preserve directories with contents.
@@ -39,7 +43,17 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
   const get = database.prepare('SELECT id, name, created_at AS createdAt FROM projects WHERE id = ?')
   const insert = database.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)')
 
+  const getChecks = database.prepare('SELECT commands FROM project_checks WHERE project_id = ?')
+  const saveChecks = database.prepare('INSERT INTO project_checks VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET commands = excluded.commands')
+
   return {
+    checks(id: string): Record<string, [string, ...string[]]> {
+      const row = getChecks.get(id)
+      return row ? JSON.parse(String(row.commands)) : {}
+    },
+    saveChecks(id: string, commands: object) {
+      saveChecks.run(id, JSON.stringify(commands))
+    },
     directory: projectDirectory,
     list: () => list.all() as Project[],
     get: (id: string) => get.get(id) as Project | undefined,

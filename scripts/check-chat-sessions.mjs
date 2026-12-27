@@ -44,7 +44,14 @@ const agent = {
 }
 function open() {
   const app = Fastify()
-  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, undefined, async () => snapshot)
+  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, undefined, async () => snapshot, async (id, name, signal, log) => {
+    log(id + ' ' + name)
+    if (name === 'lint') {
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return null
+    }
+    return name === 'test' ? 0 : 1
+  })
   return app
 }
 
@@ -124,6 +131,17 @@ try {
   await waitForStatus('completed')
   assert.match(prompts.at(-1), /Beta-only prompt/)
   assert.doesNotMatch(prompts.at(-1), /Alpha-only history/)
+  const checks = '/api/projects/alpha/checks'
+  await request('POST', checks + '/other/runs', 404)
+  await request('POST', checks + '/test/runs', 201)
+  assert.equal((await waitForStatus('completed')).checkName, 'test')
+  await request('POST', checks + '/build/runs', 201)
+  assert.equal((await waitForStatus('failed')).checkName, 'build')
+  const lint = await request('POST', checks + '/lint/runs', 201)
+  await start('legacy', 'Concurrent check', 409)
+  await request('POST', runs + '/' + lint.id + '/cancel', 202)
+  await waitForStatus('cancelled')
+
   console.log('PASS: session migration, persistence, context isolation, project ownership, archive and cancellation')
 } finally {
   await app?.close()

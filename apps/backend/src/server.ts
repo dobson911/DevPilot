@@ -95,7 +95,38 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
   agents, access.authorized, acquireProject, terminalRuntime ? async id => {
     const snapshot = await executeProjectGit(terminalRuntime, id, { operation: 'snapshot' })
     return snapshot.result as GitSnapshot | undefined
+  } : undefined, terminalRuntime ? async (id, name, signal, log) => {
+    const command = projects.checks(id)[name]
+    if (!command) {
+      log('Diese Schnellaktion wurde noch nicht konfiguriert.')
+      return null
+    }
+    const result = await terminalRuntime.execute({
+      projectId: id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
+    })
+    return result.exitCode
   } : undefined)
+
+const checkNames = ['build', 'test', 'lint']
+const checkArguments = { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', maxLength: 300 } }
+app.get<{ Params: { id: string } }>('/api/projects/:id/checks', async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  return { commands: projects.checks(id), available: Boolean(terminalRuntime) }
+})
+app.put<{ Params: { id: string }; Body: Record<string, string[]> }>('/api/projects/:id/checks', {
+  schema: { body: { type: 'object', additionalProperties: false,
+    properties: Object.fromEntries(checkNames.map(name => [name, checkArguments])) } },
+}, async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  if (Object.values(request.body).some(args => !args[0]?.trim() || args.some(arg => arg.includes('\0')))) {
+    return reply.code(400).send({ message: 'Jede Schnellaktion benötigt ein ausführbares Programm und gültige Argumente.' })
+  }
+  projects.saveChecks(id, request.body)
+  return { commands: projects.checks(id), available: Boolean(terminalRuntime) }
+})
+
 registerProjectTerminal(app, {
   runtime: terminalRuntime, authorized: access.authorized, acquireProject,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),

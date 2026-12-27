@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runStatusLabels } from './runStatusLabels'
+import ProjectChecks from './ProjectChecks'
 import RunReview from './RunReview'
 import ProjectChatHistory, { type ChatSession } from './ProjectChatHistory'
 
-type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string }
+type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string; checkName?: string }
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
 
 
@@ -137,7 +138,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
     }
   }, [route, initialRunId])
 
-  async function start(kind: 'agent' | 'demo') {
+  async function start(kind: 'agent' | 'demo' | 'build' | 'test' | 'lint') {
     if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
     const controller = new AbortController()
     pending.current = controller
@@ -145,7 +146,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
     setError('')
 
     try {
-      const response = await fetch(kind === 'demo' ? `${route}/demo` : route, {
+      const response = await fetch(kind === 'demo' ? `${route}/demo` : kind === 'agent' ? route : `/api/projects/${projectId}/checks/${kind}/runs`, {
         method: 'POST',
         signal: controller.signal,
         ...(kind === 'agent' ? {
@@ -200,10 +201,11 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
         </form>
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
       <button type="button" className="action" disabled={busy || run?.status === 'running'} onClick={() => start('demo')}>Testlauf starten</button>
+      <ProjectChecks projectId={projectId} busy={busy || run?.status === 'running'} onStart={start} />
       {error && <p role="alert">{error}</p>}
       {run && (run.status === 'running' || !run.conversationId || run.conversationId === conversation) && (
         <section aria-label="Projektlauf">
-          <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}</h3>
+          <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
           <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
           {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} runId={run.id} />}

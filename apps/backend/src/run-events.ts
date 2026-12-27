@@ -24,6 +24,7 @@ export function registerRunEvents(
   authorized: (request: FastifyRequest) => boolean = () => true,
   acquireProject: AcquireProject = () => () => {},
   gitSnapshot?: (projectId: string) => Promise<GitSnapshot | undefined>,
+  runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void) => Promise<number | null>,
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -58,6 +59,10 @@ export function registerRunEvents(
       text TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS conversation_messages_thread ON conversation_messages(conversation_id, id DESC);
+    CREATE TABLE IF NOT EXISTS run_checks (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      name TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS run_reviews (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       review TEXT NOT NULL
@@ -85,11 +90,15 @@ export function registerRunEvents(
   const runById = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE id = ? AND project_id = ?')
   const dashboardRuns = db.prepare(`
     SELECT r.id, r.project_id AS projectId, r.status, r.created_at AS createdAt,
-      c.id AS conversationId, c.title
-    FROM runs r JOIN conversation_runs l ON l.run_id = r.id
-    JOIN conversations c ON c.id = l.conversation_id AND c.project_id = r.project_id
+      c.id AS conversationId, COALESCE(c.title, k.name) AS title
+    FROM runs r LEFT JOIN conversation_runs l ON l.run_id = r.id
+    LEFT JOIN conversations c ON c.id = l.conversation_id AND c.project_id = r.project_id
+    LEFT JOIN run_checks k ON k.run_id = r.id
+    WHERE c.id IS NOT NULL OR k.run_id IS NOT NULL
     ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.rowid DESC LIMIT 20
   `)
+  const insertCheck = db.prepare('INSERT INTO run_checks VALUES (?, ?)')
+  const findCheck = db.prepare('SELECT name AS checkName FROM run_checks WHERE run_id = ?')
   const insertRun = db.prepare('INSERT INTO runs (id, project_id, status, created_at) VALUES (?, ?, ?, ?)')
   const latestRun = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
   const insertEvent = db.prepare(`
@@ -150,7 +159,7 @@ export function registerRunEvents(
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     const run = activeAgent?.run.projectId === id ? activeAgent.run : latestRun.get(id) as Run | undefined
-    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id) } : null }
+    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id) } : null }
   })
 
   app.get('/api/runs', async () => ({ runs: dashboardRuns.all().filter(run => projectExists(String(run.projectId))) }))
@@ -159,7 +168,7 @@ export function registerRunEvents(
     const { id, runId } = request.params
     const run = projectExists(id) ? runById.get(runId, id) : undefined
     if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
-    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId) } }
+    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId) } }
   })
 
   app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/review', async (request, reply) => {
@@ -169,6 +178,49 @@ export function registerRunEvents(
     }
     const saved = readReview.get(runId)
     return { review: saved ? JSON.parse(String(saved.review)) : null }
+  })
+
+  app.post<{ Params: { id: string; name: string } }>('/api/projects/:id/checks/:name/runs', async (request, reply) => {
+    const { id, name } = request.params
+    if (!projectExists(id) || !['build', 'test', 'lint'].includes(name)) {
+      return reply.code(404).send({ message: 'Projekt oder Schnellaktion nicht gefunden.' })
+    }
+    if (!runCheck) return reply.code(503).send({ message: 'Die isolierte Laufzeit ist noch nicht verfügbar.' })
+    if (activeAgent) return reply.code(409).send({ message: 'Es läuft bereits ein Auftrag.' })
+    const release = acquireProject(id)
+    if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
+    const run = { id: randomUUID(), projectId: id, status: 'running' }
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      insertRun.run(run.id, id, run.status, new Date().toISOString())
+      insertCheck.run(run.id, name)
+      db.exec('COMMIT')
+      publish(run, 'status', 'running')
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      release()
+      throw error
+    }
+    const controller = new AbortController()
+    const done = Promise.resolve().then(async () => {
+      let status = 'failed'
+      try {
+        const exit = await runCheck(id, name, controller.signal, message => {
+          if (!controller.signal.aborted) publish(run, 'log', message.slice(0, 2048))
+        })
+        if (exit === 0) status = 'completed'
+      } catch {
+        if (!controller.signal.aborted) publish(run, 'log', 'Die Schnellaktion konnte nicht ausgeführt werden.')
+      }
+      publish(run, 'status', controller.signal.aborted ? 'cancelled' : status)
+    }).catch(() => {
+      request.log.error('Could not persist final check status')
+    }).finally(() => {
+      activeAgent = undefined
+      release()
+    })
+    activeAgent = { run, controller, done }
+    return reply.code(201).send({ ...run, canCancel: true, checkName: name })
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {
