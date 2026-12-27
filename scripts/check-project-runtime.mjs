@@ -140,6 +140,36 @@ assert.equal(python.exitCode, 0)
 const freshCache = await pythonRuntime.execute({ projectId, command: ['test', '!', '-e', '/pkg-cache/test'] })
 assert.equal(freshCache.exitCode, 0)
 
+const previewController = new AbortController()
+let previewReady
+let connectPreview
+const waiting = new Promise(resolve => { previewReady = resolve })
+const previewTask = runtime.execute({
+  projectId, signal: previewController.signal, onContainer: connect => { connectPreview = connect },
+  command: ['node', '-e', `
+    require('node:http').createServer((req, res) => res.end('sandbox preview'))
+      .listen(4312, '127.0.0.1', () => console.log('ready'))
+  `],
+  onOutput: (_, chunk) => { if (chunk.includes('ready')) previewReady() },
+})
+const previewStopped = assert.rejects(previewTask, { name: 'AbortError' })
+try {
+  await Promise.race([waiting, new Promise((_, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Preview did not start')), 10000)
+    timeout.unref()
+  })])
+  const tunnel = connectPreview(4312)
+  let response = ''
+  tunnel.stdout.on('data', chunk => { response += chunk })
+  tunnel.stdin.end('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+  await new Promise((resolve, reject) => { tunnel.once('close', resolve); tunnel.once('error', reject) })
+  assert.match(response, /sandbox preview/)
+} finally {
+  previewController.abort()
+  await previewStopped
+}
+
+
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)
 

@@ -73,6 +73,11 @@ export function registerRunEvents(
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       restored INTEGER NOT NULL DEFAULT 0
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS agent_inputs (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      agent_id TEXT NOT NULL,
+      prompt TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS agent_queue (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       agent_id TEXT NOT NULL,
@@ -135,6 +140,8 @@ export function registerRunEvents(
   const recordCheckpoint = db.prepare('INSERT INTO run_checkpoints (run_id) VALUES (?)')
   const usableCheckpoint = db.prepare('SELECT 1 FROM run_checkpoints WHERE run_id = ? AND restored = 0')
   const markRestored = db.prepare('UPDATE run_checkpoints SET restored = 1 WHERE run_id = ?')
+  const recordInput = db.prepare('INSERT INTO agent_inputs VALUES (?, ?, ?)')
+  const retryInput = db.prepare('SELECT agent_id AS agentId, prompt FROM agent_inputs WHERE run_id = ?')
   const insertQueued = db.prepare('INSERT INTO agent_queue VALUES (?, ?, ?)')
   db.exec("DELETE FROM agent_queue WHERE run_id IN (SELECT id FROM runs WHERE status != 'queued')")
   const removeQueued = db.prepare('DELETE FROM agent_queue WHERE run_id = ?')
@@ -470,6 +477,7 @@ export function registerRunEvents(
       insertRun.run(run.id, id, run.status, now)
       insertLink.run(run.id, conversationId)
       if (workspaceId) storeWorkspace.run(run.id, workspaceId)
+      recordInput.run(run.id, agent.id, prompt)
       if (!release) insertQueued.run(run.id, agent.id, prompt)
       db.exec('COMMIT')
     } catch (error) {
@@ -584,6 +592,14 @@ export function registerRunEvents(
     }
   }, 500)
   queueTimer.unref()
+
+  app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/retry-draft', async (request, reply) => {
+    const { id, runId } = request.params
+    const run = projectExists(id) ? runById.get(runId, id) : undefined
+    const input = run?.status === 'interrupted' ? retryInput.get(runId) : undefined
+    if (!input) return reply.code(404).send({ message: 'Für diesen Lauf ist kein Entwurf verfügbar.' })
+    return { ...input, ...findLink.get(runId) }
+  })
 
   app.post<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/cancel', async (request, reply) => {
     const { id, runId } = request.params

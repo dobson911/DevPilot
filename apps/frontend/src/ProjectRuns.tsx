@@ -8,8 +8,8 @@ type Run = { id: string; status: string; canCancel?: boolean; conversationId?: s
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
 
 
-function RunOutput({ projectId, run, showEvents, onFinished }: {
-  projectId: string; run: Run; showEvents: boolean; onFinished(runId: string, status: string): void
+function RunOutput({ projectId, run, showEvents, onStatus }: {
+  projectId: string; run: Run; showEvents: boolean; onStatus(runId: string, status: string): void
 }) {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [connection, setConnection] = useState('Verbindung wird aufgebaut …')
@@ -38,7 +38,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
         if (event.sequence <= cursor.current) return
         cursor.current = event.sequence
         setEvents(previous => [...previous.slice(-249), event])
-        if (event.type === 'status' && event.message !== 'running' && event.message !== 'queued') onFinished(run.id, event.message)
+        if (event.type === 'status') onStatus(run.id, event.message)
       }
       socket.onclose = () => {
         if (stopped) return
@@ -54,7 +54,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
       window.clearTimeout(retry)
       socket?.close()
     }
-  }, [projectId, run.id, onFinished])
+  }, [projectId, run.id, onStatus])
 
   const status = events.findLast(event => event.type === 'status')?.message ?? run.status
   async function cancelRun() {
@@ -101,9 +101,9 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   const draft = promptSession === conversation ? prompt : ''
   const [chatRevision, setChatRevision] = useState(0)
   const refreshChat = useCallback(() => setChatRevision(previous => previous + 1), [])
-  const finishRun = useCallback((runId: string, status: string) => {
+  const updateRun = useCallback((runId: string, status: string) => {
     setRun(previous => previous?.id === runId ? { ...previous, status } : previous)
-    refreshChat()
+    if (status !== 'queued') refreshChat()
   }, [refreshChat])
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
@@ -140,6 +140,19 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
       pending.current?.abort()
     }
   }, [route, initialRunId])
+
+  async function readRetryDraft(runId: string) {
+    setError('')
+    try {
+      const response = await fetch(`${route}/${runId}/retry-draft`, { cache: 'no-store' })
+      if (!response.ok) throw new Error()
+      const data = await response.json() as { prompt: string; agentId: string; conversationId: string }
+      setPrompt(data.prompt)
+      setPromptSession(data.conversationId)
+      setAgentId(data.agentId)
+      document.getElementById('agent-prompt')?.focus()
+    } catch { setError('Der Entwurf konnte nicht geladen werden.') }
+  }
 
   async function start(kind: 'agent' | 'demo' | 'build' | 'test' | 'lint') {
     if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
@@ -216,7 +229,9 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
         <section aria-label="Projektlauf">
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
-          <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
+          <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onStatus={updateRun} />
+          {run.status === 'interrupted' && run.conversationId && <button className="action" type="button"
+            onClick={() => void readRetryDraft(run.id)}>Unterbrochenen Auftrag als Entwurf laden</button>}
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
           {run.conversationId && run.status !== 'running' && run.status !== 'queued' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId} />}
         </section>

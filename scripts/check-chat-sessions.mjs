@@ -181,7 +181,12 @@ try {
   await request('PATCH', other, 409, { archived: true })
   await request('POST', runs + '/' + discarded.id + '/cancel', 202)
   await app.close()
+  const simulatedCrash = new DatabaseSync(join(data, 'runs.sqlite'))
+  simulatedCrash.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(blocker.id)
+  simulatedCrash.close()
   app = open()
+  assert.equal((await request('GET', runs + '/' + blocker.id, 200)).run.status, 'interrupted')
+  assert.equal((await request('GET', runs + '/' + blocker.id + '/retry-draft', 200)).prompt, 'wait for cancellation')
   assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'queued')
   for (let attempt = 0; attempt < 100; attempt++) {
     if ((await request('GET', runs + '/' + kept.id, 200)).run.status === 'completed') break
