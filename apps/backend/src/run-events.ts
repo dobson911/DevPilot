@@ -38,6 +38,24 @@ export function registerRunEvents(
       created_at TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS runs_project ON runs(project_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY NOT NULL,
+      project_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS conversations_project ON conversations(project_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS conversation_runs (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      conversation_id TEXT NOT NULL REFERENCES conversations(id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS conversation_messages (
+      id INTEGER PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id),
+      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      text TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS conversation_messages_thread ON conversation_messages(conversation_id, id DESC);
     CREATE TABLE IF NOT EXISTS run_events (
       run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
       sequence INTEGER NOT NULL,
@@ -61,6 +79,15 @@ export function registerRunEvents(
     FROM run_events e JOIN runs r ON r.id = e.run_id WHERE e.run_id = ? AND e.sequence > ? ORDER BY e.sequence
   `)
   const changeStatus = db.prepare('UPDATE runs SET status = ? WHERE id = ?')
+  const insertChat = db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)')
+  const touchChat = db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?')
+  const insertLink = db.prepare('INSERT INTO conversation_runs VALUES (?, ?)')
+  const findLink = db.prepare('SELECT conversation_id AS conversationId FROM conversation_runs WHERE run_id = ?')
+  const insertMessage = db.prepare('INSERT INTO conversation_messages (conversation_id, role, text) VALUES (?, ?, ?)')
+  const projectChats = db.prepare('SELECT id, title FROM conversations WHERE project_id = ? ORDER BY updated_at DESC LIMIT 50')
+  const projectChat = db.prepare('SELECT id, title FROM conversations WHERE id = ? AND project_id = ?')
+  const readMessages = db.prepare('SELECT id, role, text FROM conversation_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 100')
+  const recentMessages = db.prepare('SELECT role, substr(text, 1, 2000) AS text FROM conversation_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 6')
 
   function publish(run: Run, type: RunEvent['type'], message: string) {
     const timestamp = new Date().toISOString()
@@ -96,7 +123,7 @@ export function registerRunEvents(
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     const run = latestRun.get(id) as Run | undefined
-    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id } : null }
+    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id) } : null }
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {
@@ -120,14 +147,30 @@ export function registerRunEvents(
     return reply.code(201).send(run)
   })
 
+  app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', async (request, reply) => {
+    const { id } = request.params
+    if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+    return { conversations: projectChats.all(id) }
+  })
+
+  app.get<{ Params: { id: string; conversationId: string } }>('/api/projects/:id/conversations/:conversationId', async (request, reply) => {
+    const { id, conversationId } = request.params
+    const conversation = projectChat.get(conversationId, id)
+    if (!projectExists(id) || !conversation) return reply.code(404).send({ message: 'Unterhaltung nicht gefunden.' })
+    return { conversation, messages: readMessages.all(conversationId).reverse() }
+  })
+
   app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
 
-  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string } }
+  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string } }
   app.post<AgentStart>('/api/projects/:id/runs', {
     schema: {
       body: {
         type: 'object', required: ['agentId', 'prompt'], additionalProperties: false,
-        properties: { agentId: { type: 'string', maxLength: 40 }, prompt: { type: 'string', minLength: 1, maxLength: 16000 } },
+        properties: {
+          agentId: { type: 'string', maxLength: 40 }, prompt: { type: 'string', minLength: 1, maxLength: 16000 },
+          conversationId: { type: 'string', maxLength: 36 },
+        },
       },
     },
   }, async (request, reply) => {
@@ -139,13 +182,31 @@ export function registerRunEvents(
     const prompt = request.body.prompt.trim()
     if (!prompt) return reply.code(400).send({ message: 'Gib eine Aufgabe ein.' })
 
+    const existing = request.body.conversationId
+    if (existing && !projectChat.get(existing, id)) {
+      return reply.code(404).send({ message: 'Unterhaltung nicht gefunden.' })
+    }
+    const conversationId = existing ?? randomUUID()
+    const history = existing ? recentMessages.all(existing).reverse() : []
+    const agentPrompt = history.length
+      ? 'Bisheriger Gesprächsverlauf zur Einordnung (JSON):\n' + JSON.stringify(history)
+        + '\n\nAktuelle Aufgabe:\n' + prompt
+      : prompt
     const release = acquireProject(id)
     if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
     const run = { id: randomUUID(), projectId: id, status: 'running' }
     try {
-      insertRun.run(run.id, id, run.status, new Date().toISOString())
+      const now = new Date().toISOString()
+      db.exec('BEGIN IMMEDIATE')
+      if (!existing) insertChat.run(conversationId, id, prompt.slice(0, 100), now)
+      else touchChat.run(now, conversationId)
+      insertRun.run(run.id, id, run.status, now)
+      insertLink.run(run.id, conversationId)
+      insertMessage.run(conversationId, 'user', prompt)
+      db.exec('COMMIT')
       publish(run, 'status', 'running')
     } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
       release()
       throw error
     }
@@ -155,7 +216,10 @@ export function registerRunEvents(
       let status = 'completed'
       try {
         await agent.run({
-          projectId: id, prompt, signal: controller.signal,
+          projectId: id, prompt: agentPrompt, signal: controller.signal,
+          onReply: message => {
+            if (!controller.signal.aborted) insertMessage.run(conversationId, 'assistant', message.slice(0, 16000))
+          },
           onProgress: message => {
             if (!controller.signal.aborted) publish(run, 'log', message.slice(0, 2048))
           },
@@ -174,7 +238,7 @@ export function registerRunEvents(
       release()
     })
     activeAgent = { run, controller, done }
-    return reply.code(201).send({ ...run, canCancel: true })
+    return reply.code(201).send({ ...run, canCancel: true, conversationId })
   })
 
   app.post<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/cancel', async (request, reply) => {

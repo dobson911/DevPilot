@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
 import { registerAccess } from './access.js'
+import { openCredentialVault, providers } from './credential-vault.js'
 import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
 import { createCodexAgent } from './codex-agent.js'
@@ -30,6 +31,39 @@ const access = registerAccess(app, {
   password: process.env.DEVPILOT_ADMIN_PASSWORD_FILE
     ? readFileSync(process.env.DEVPILOT_ADMIN_PASSWORD_FILE, 'utf8').replace(/[\r\n]+$/u, '')
     : process.env.DEVPILOT_ADMIN_PASSWORD,
+})
+
+const credentialDirectory = process.env.DEVPILOT_CREDENTIAL_DIR
+const credentialKey = process.env.DEVPILOT_CREDENTIAL_KEY_FILE
+if ((credentialDirectory || credentialKey) && (!credentialDirectory || !credentialKey || !process.env.DEVPILOT_PUBLIC_ORIGIN)) {
+  throw new Error('Der Schlüsselspeicher benötigt Datenverzeichnis, Schlüsseldatei und geschützten HTTPS-Zugriff.')
+}
+const vault = credentialDirectory && credentialKey ? openCredentialVault(credentialDirectory, credentialKey) : undefined
+if (vault) app.addHook('onClose', async () => vault.close())
+const credentials = () => ({
+  managed: Boolean(vault),
+  providers: providers.map(id => ({ id, configured: vault?.configured(id) ?? false })),
+})
+app.get('/api/credentials', async () => credentials())
+
+type CredentialRequest = { Params: { provider: string }; Body: { secret: string } }
+app.put<CredentialRequest>('/api/credentials/:provider', {
+  schema: { body: { type: 'object', required: ['secret'], additionalProperties: false,
+    properties: { secret: { type: 'string', minLength: 1, maxLength: 1024 } } } },
+}, async (request, reply) => {
+  const provider = providers.find(value => value === request.params.provider)
+  if (!vault || !provider) return reply.code(404).send({ message: 'Schlüsselspeicher oder Anbieter nicht verfügbar.' })
+  const secret = request.body.secret.trim()
+  if (!secret || /[^\x21-\x7e]/u.test(secret)) return reply.code(400).send({ message: 'Ungültiger API-Schlüssel.' })
+  vault.set(provider, secret)
+  return credentials()
+})
+
+app.delete<CredentialRequest>('/api/credentials/:provider', async (request, reply) => {
+  const provider = providers.find(value => value === request.params.provider)
+  if (!vault || !provider) return reply.code(404).send({ message: 'Schlüsselspeicher oder Anbieter nicht verfügbar.' })
+  vault.remove(provider)
+  return credentials()
 })
 
 app.get("/api/health", async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import SystemStatus from './SystemStatus'
+import ProviderSettings from './ProviderSettings'
 import Projects from './Projects'
 import './App.css'
 
@@ -73,12 +74,7 @@ function App() {
         <h1>{page.title}</h1>
         {page.path === '#/' && <Dashboard />}
         {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} />}
-        {page.path === '#/einstellungen' && (
-          <section className="panel">
-            <h2>Konfiguration noch nicht verfügbar</h2>
-            <p>Hier kannst du später KI-Anbieter und Systemeinstellungen verwalten.</p>
-          </section>
-        )}
+        {page.path === '#/einstellungen' && <ProviderSettings />}
       </main>
     </div>
   )

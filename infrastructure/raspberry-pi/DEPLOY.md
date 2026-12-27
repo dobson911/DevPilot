@@ -41,3 +41,22 @@ docker compose -f infrastructure/docker/compose.yml -f infrastructure/docker/com
 ```
 
 Der vertrauenswürdige Backend-Dienst steuert den Rootless-Daemon. Projektcontainer erhalten nur ihren Projektordner und ein internes Netz zum Gateway. Der echte OpenAI-Schlüssel wird nur als Datei im Gateway eingebunden.
+
+## Claude Code und verwaltete Zugangsdaten
+
+Optional auf dem Raspberry Pi im DevPilot-Checkout das Claude-Image bauen und die Compose-Datei `compose.claude.yml` nach `compose.codex.yml` einbinden. Für dateibasierte Anmeldung `DEVPILOT_ANTHROPIC_API_KEY_FILE` auf eine externe, private Datei setzen.
+
+```sh
+docker build -f infrastructure/docker/claude-runtime.Dockerfile -t devpilot-claude:local infrastructure/docker
+```
+
+Für die Schlüsselverwaltung in der App zusätzlich `compose.credentials.yml` einbinden. `DEVPILOT_CREDENTIAL_DIR` zeigt auf ein privates Verzeichnis für die verschlüsselte Datenbank. `DEVPILOT_CREDENTIAL_KEY_FILE` zeigt auf eine separat gesicherte Datei mit 32 zufälligen Bytes in Base64. Beispiel zum Anlegen einer neuen Datei unter Linux, nachdem das Verzeichnis existiert und noch keine Schlüsseldatei vorhanden ist:
+
+```sh
+umask 077
+set -C
+openssl rand -base64 32 > "$DEVPILOT_CREDENTIAL_KEY_FILE"
+set +C
+```
+
+Der verwaltete Schlüsselspeicher ist für den Gateway maßgeblich. Wenn ein Schlüssel in der App entfernt wird, sind neue Aufrufe für diesen Anbieter erst wieder möglich, nachdem ein neuer Schlüssel gespeichert wurde. Die Schlüsseldatei und verschlüsselte Datenbank getrennt sichern. Die Schlüsseldatei bei einer Wiederherstellung wiederverwenden.

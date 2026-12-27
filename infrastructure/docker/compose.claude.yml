@@ -9,4 +9,4 @@ services:
 
 secrets:
   anthropic_api_key:
-    file: "${DEVPILOT_ANTHROPIC_API_KEY_FILE:?Set the absolute Anthropic key file path}"
+    file: "${DEVPILOT_ANTHROPIC_API_KEY_FILE:-/dev/null}"

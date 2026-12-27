@@ -5,11 +5,12 @@ import type { createProjectRuntime } from './project-runtime.js'
 export function createClaudeAgent(runtime: ReturnType<typeof createProjectRuntime>): AgentAdapter {
   return {
     id: 'claude',
-    async run({ projectId, prompt, signal, onProgress }) {
+    async run({ projectId, prompt, signal, onProgress, onReply }) {
       let completed = false
       let failed = false
+      let reply = ''
       const output = jsonLines(value => {
-        const event = value as { type?: string; subtype?: string; is_error?: boolean; message?: { content?: unknown } }
+        const event = value as { type?: string; subtype?: string; is_error?: boolean; result?: string; message?: { content?: unknown } }
         if (event.type === 'system' && event.subtype === 'init') onProgress('Claude-Code-Sitzung gestartet.')
         if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
           for (const item of event.message.content) {
@@ -21,6 +22,7 @@ export function createClaudeAgent(runtime: ReturnType<typeof createProjectRuntim
         if (event.type === 'result') {
           completed = event.subtype === 'success' && !event.is_error
           failed = !completed
+          if (typeof event.result === 'string') reply = event.result.slice(0, 16000)
         }
       })
 
@@ -38,6 +40,7 @@ export function createClaudeAgent(runtime: ReturnType<typeof createProjectRuntim
       output.finish()
       if (result.timedOut) throw new Error('Das Zeitlimit für Claude Code wurde erreicht.')
       if (result.exitCode !== 0 || !completed || failed) throw new Error('Claude Code hat den Lauf nicht erfolgreich abgeschlossen.')
+      if (reply) onReply?.(reply)
     },
   }
 }

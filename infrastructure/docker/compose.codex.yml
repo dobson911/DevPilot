@@ -43,4 +43,4 @@ networks:
 
 secrets:
   openai_api_key:
-    file: "${DEVPILOT_OPENAI_API_KEY_FILE:?Set the absolute key file path}"
+    file: "${DEVPILOT_OPENAI_API_KEY_FILE:-/dev/null}"

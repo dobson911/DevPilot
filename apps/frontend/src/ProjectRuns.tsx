@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import ProjectChatHistory from './ProjectChatHistory'
 
-type Run = { id: string; status: string; canCancel?: boolean }
+type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string }
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
 const statusLabels: Record<string, string> = {
   running: 'Läuft', completed: 'Abgeschlossen', interrupted: 'Unterbrochen', failed: 'Fehlgeschlagen', cancelled: 'Abgebrochen',
 }
 
-function RunOutput({ projectId, run }: { projectId: string; run: Run }) {
+function RunOutput({ projectId, run, onFinished }: { projectId: string; run: Run; onFinished(): void }) {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [connection, setConnection] = useState('Verbindung wird aufgebaut …')
   const cursor = useRef(0)
@@ -34,6 +35,7 @@ function RunOutput({ projectId, run }: { projectId: string; run: Run }) {
         if (event.sequence <= cursor.current) return
         cursor.current = event.sequence
         setEvents(previous => [...previous.slice(-249), event])
+        if (event.type === 'status' && event.message !== 'running') onFinished()
       }
       socket.onclose = () => {
         if (stopped) return
@@ -49,7 +51,7 @@ function RunOutput({ projectId, run }: { projectId: string; run: Run }) {
       window.clearTimeout(retry)
       socket?.close()
     }
-  }, [projectId, run.id])
+  }, [projectId, run.id, onFinished])
 
   const status = events.findLast(event => event.type === 'status')?.message ?? run.status
   async function cancelRun() {
@@ -87,6 +89,9 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
   const [agents, setAgents] = useState<{ id: string }[]>([])
   const [agentId, setAgentId] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [conversation, setConversation] = useState('')
+  const [chatRevision, setChatRevision] = useState(0)
+  const refreshChat = useCallback(() => setChatRevision(previous => previous + 1), [])
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
@@ -106,6 +111,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
         const providers = await agentResponse.json() as { agents: { id: string }[] }
         if (!controller.signal.aborted) {
           setRun(result.run)
+          setConversation(result.run?.conversationId ?? '')
           setAgents(providers.agents)
           setAgentId(providers.agents[0]?.id ?? '')
         }
@@ -136,7 +142,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
         signal: controller.signal,
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId, prompt }),
+          body: JSON.stringify({ agentId, prompt, ...(conversation ? { conversationId: conversation } : {}) }),
         } : {}),
       })
       if (!response.ok) {
@@ -147,7 +153,11 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
       const next = await response.json() as Run
       if (!controller.signal.aborted) {
         setRun(next)
-        if (kind === 'agent') setPrompt('')
+        if (kind === 'agent') {
+          setPrompt('')
+          setConversation(next.conversationId ?? '')
+          refreshChat()
+        }
       }
     } catch {
       if (!controller.signal.aborted) setError('Der Lauf konnte nicht gestartet werden.')
@@ -160,6 +170,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
   return (
     <section className="panel" aria-labelledby="run-output-heading">
       <h2 id="run-output-heading">Live-Ausgabe</h2>
+      <ProjectChatHistory projectId={projectId} conversation={conversation} onSelect={setConversation} revision={chatRevision} />
       {agents.length > 0 ? (
         <form className="project-form" onSubmit={event => {
           event.preventDefault()
@@ -177,7 +188,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
       <button type="button" className="action" disabled={busy} onClick={() => start('demo')}>Testlauf starten</button>
       {error && <p role="alert">{error}</p>}
-      {run ? <RunOutput key={run.id} projectId={projectId} run={run} />
+      {run ? <RunOutput key={run.id} projectId={projectId} run={run} onFinished={refreshChat} />
         : !busy && !error && <p>Es gibt noch keinen Lauf.</p>}
     </section>
   )
