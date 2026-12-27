@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import SystemStatus from './SystemStatus'
 import './App.css'
 
 const pages = [
@@ -23,10 +24,7 @@ function Dashboard() {
         <h2 id="activity-heading">Letzte Aktivität</h2>
         <p>Es wurden noch keine Aktivitäten erfasst.</p>
       </section>
-      <section className="panel" aria-labelledby="status-heading">
-        <h2 id="status-heading">Systemstatus</h2>
-        <p className="status"><span aria-hidden="true" />Status noch nicht verfügbar</p>
-      </section>
+      <SystemStatus />
     </div>
   )
 }
