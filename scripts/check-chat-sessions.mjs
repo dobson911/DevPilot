@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import Fastify from 'fastify'
+import { registerRunEvents } from '../apps/backend/dist/run-events.js'
+
+const data = await mkdtemp(join(tmpdir(), 'devpilot-sessions-'))
+const db = new DatabaseSync(join(data, 'runs.sqlite'))
+db.exec(`
+  CREATE TABLE conversations (id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
+  INSERT INTO conversations VALUES ('legacy', 'alpha', 'Old prompt', '2020-01-01'),
+    ('first', 'multi', 'First title', '2020-01-01'), ('second', 'multi', 'Second title', '2020-01-02');
+  CREATE TABLE runs (id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
+  INSERT INTO runs VALUES ('old-run', 'alpha', 'completed', '2020-01-01');
+  CREATE TABLE conversation_runs (run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id), conversation_id TEXT NOT NULL REFERENCES conversations(id)) STRICT;
+  INSERT INTO conversation_runs VALUES ('old-run', 'legacy');
+  CREATE TABLE conversation_messages (id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')), text TEXT NOT NULL) STRICT;
+  INSERT INTO conversation_messages VALUES (1, 'legacy', 'user', 'Alpha-only history');
+`)
+db.close()
+
+const prompts = []
+const agent = {
+  id: 'fixture',
+  async run({ prompt, signal, onReply }) {
+    prompts.push(prompt)
+    if (prompt.endsWith('wait for cancellation')) {
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return
+    }
+    onReply('Fixture reply')
+  },
+}
+function open() {
+  const app = Fastify()
+  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent])
+  return app
+}
+
+let app
+const sessions = '/api/projects/alpha/conversations'
+const runs = '/api/projects/alpha/runs'
+async function request(method, url, status, payload) {
+  const response = await app.inject({ method, url, payload })
+  assert.equal(response.statusCode, status, response.body)
+  return response.json()
+}
+const start = (conversationId, prompt, status = 201) =>
+  request('POST', runs, status, { agentId: 'fixture', conversationId, prompt })
+async function waitForStatus(expected) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const { run } = await request('GET', runs + '/latest', 200)
+    if (run?.status === expected) return run
+    await delay(20)
+  }
+  assert.fail('Run did not reach status ' + expected)
+}
+
+try {
+  app = open()
+  const legacy = await request('GET', sessions + '/legacy', 200)
+  assert.equal(legacy.conversation.title, 'Allgemein')
+  assert.equal(legacy.messages[0].text, 'Alpha-only history')
+  assert.equal((await request('GET', runs + '/latest', 200)).run.conversationId, 'legacy')
+  assert.deepEqual((await request('GET', '/api/projects/multi/conversations', 200)).conversations.map(item => item.title),
+    ['Second title', 'First title'])
+
+  await request('POST', sessions, 400, { title: '   ' })
+  const { conversation: separate } = await request('POST', sessions, 201, { title: 'Separate task' })
+  const other = sessions + '/' + separate.id
+  await request('PATCH', other, 200, { title: 'Renamed task' })
+  await request('GET', '/api/projects/beta/conversations/' + separate.id, 404)
+  await request('PATCH', '/api/projects/beta/conversations/' + separate.id, 404, { archived: true })
+  await request('POST', '/api/projects/beta/runs', 404, { conversationId: separate.id, agentId: 'fixture', prompt: 'Foreign' })
+
+  await start(separate.id, 'Beta-only prompt')
+  await waitForStatus('completed')
+  await start('legacy', 'Follow-up in legacy session')
+  await waitForStatus('completed')
+  assert.equal(prompts[0], 'Beta-only prompt')
+  assert.match(prompts[1], /Alpha-only history/)
+  assert.doesNotMatch(prompts[1], /Beta-only prompt/)
+  assert.deepEqual((await request('GET', other, 200)).messages.map(message => message.text),
+    ['Beta-only prompt', 'Fixture reply'])
+
+  const running = await start(separate.id, 'wait for cancellation')
+  await start('legacy', 'Concurrent prompt', 409)
+  await request('PATCH', other, 409, { archived: true })
+  assert.equal((await request('GET', runs + '/latest', 200)).run.id, running.id)
+  assert.equal((await request('GET', runs + '/latest', 200)).run.canCancel, true)
+  await request('POST', runs + '/' + running.id + '/cancel', 202)
+  await waitForStatus('cancelled')
+  await request('PATCH', other, 200, { archived: true })
+  await start(separate.id, 'Archived prompt', 409)
+
+  await app.close()
+  app = open()
+  const persisted = await request('GET', other, 200)
+  assert.equal(persisted.conversation.title, 'Renamed task')
+  assert.ok(persisted.conversation.archivedAt)
+  assert.equal(persisted.messages.length, 3)
+  await request('PATCH', other, 200, { archived: false })
+  await start(separate.id, 'Restored prompt')
+  await waitForStatus('completed')
+  assert.match(prompts.at(-1), /Beta-only prompt/)
+  assert.doesNotMatch(prompts.at(-1), /Alpha-only history/)
+  console.log('PASS: session migration, persistence, context isolation, project ownership, archive and cancellation')
+} finally {
+  await app?.close()
+  await rm(data, { recursive: true, force: true })
+}

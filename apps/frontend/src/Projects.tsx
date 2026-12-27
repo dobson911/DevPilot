@@ -131,7 +131,7 @@ export default function Projects({ projectId }: { projectId: string | null }) {
       {projectId && load.kind === 'ready' && (
         <>
           <ProjectFiles projectId={projectId} />
-          <ProjectRuns projectId={projectId} />
+          <ProjectRuns key={projectId} projectId={projectId} />
           <ProjectPreview projectId={projectId} />
           <ProjectTerminal projectId={projectId} />
           <ProjectGit projectId={projectId} />

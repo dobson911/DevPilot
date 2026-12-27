@@ -8,6 +8,7 @@ on:
       - 'apps/**'
       - 'package-lock.json'
       - 'scripts/check-browser.mjs'
+      - 'scripts/check-chat-sessions.mjs'
   workflow_dispatch:
 
 permissions:
@@ -24,6 +25,7 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npm run build
+      - run: node scripts/check-chat-sessions.mjs
       - run: npm run lint --workspace frontend
       - run: npm install --no-save --package-lock=false playwright@1.66.1
       - run: npx playwright install --with-deps chromium

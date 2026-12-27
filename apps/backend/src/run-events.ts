@@ -65,6 +65,17 @@ export function registerRunEvents(
       PRIMARY KEY (run_id, sequence)
     ) STRICT;
   `)
+  if (!db.prepare('PRAGMA table_info(conversations)').all().some(column => column.name === 'archived_at')) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      ALTER TABLE conversations ADD COLUMN archived_at TEXT;
+      UPDATE conversations SET title = 'Allgemein'
+        WHERE project_id IN (SELECT project_id FROM conversations GROUP BY project_id HAVING COUNT(*) = 1);
+      COMMIT;
+    `)
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS conversations_session_order ON conversations(project_id, archived_at, updated_at DESC)')
+
   const runById = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE id = ? AND project_id = ?')
   const insertRun = db.prepare('INSERT INTO runs (id, project_id, status, created_at) VALUES (?, ?, ?, ?)')
   const latestRun = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
@@ -79,14 +90,15 @@ export function registerRunEvents(
     FROM run_events e JOIN runs r ON r.id = e.run_id WHERE e.run_id = ? AND e.sequence > ? ORDER BY e.sequence
   `)
   const changeStatus = db.prepare('UPDATE runs SET status = ? WHERE id = ?')
-  const insertChat = db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?)')
+  const insertChat = db.prepare('INSERT INTO conversations (id, project_id, title, updated_at) VALUES (?, ?, ?, ?)')
   const touchChat = db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?')
   const insertLink = db.prepare('INSERT INTO conversation_runs VALUES (?, ?)')
   const findLink = db.prepare('SELECT conversation_id AS conversationId FROM conversation_runs WHERE run_id = ?')
   const insertMessage = db.prepare('INSERT INTO conversation_messages (conversation_id, role, text) VALUES (?, ?, ?)')
-  const projectChats = db.prepare('SELECT id, title FROM conversations WHERE project_id = ? ORDER BY updated_at DESC LIMIT 50')
-  const projectChat = db.prepare('SELECT id, title FROM conversations WHERE id = ? AND project_id = ?')
-  const readMessages = db.prepare('SELECT id, role, text FROM conversation_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 100')
+  const updateChat = db.prepare('UPDATE conversations SET title = ?, archived_at = ? WHERE id = ? AND project_id = ?')
+  const projectChats = db.prepare('SELECT id, title, archived_at AS archivedAt FROM conversations WHERE project_id = ? ORDER BY archived_at IS NOT NULL, updated_at DESC, id')
+  const projectChat = db.prepare('SELECT id, title, archived_at AS archivedAt FROM conversations WHERE id = ? AND project_id = ?')
+  const readMessages = db.prepare('SELECT id, role, text FROM conversation_messages WHERE conversation_id = ? ORDER BY id DESC')
   const recentMessages = db.prepare('SELECT role, substr(text, 1, 2000) AS text FROM conversation_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 6')
 
   function publish(run: Run, type: RunEvent['type'], message: string) {
@@ -122,7 +134,7 @@ export function registerRunEvents(
   app.get<{ Params: { id: string } }>('/api/projects/:id/runs/latest', async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    const run = latestRun.get(id) as Run | undefined
+    const run = activeAgent?.run.projectId === id ? activeAgent.run : latestRun.get(id) as Run | undefined
     return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id) } : null }
   })
 
@@ -160,6 +172,41 @@ export function registerRunEvents(
     return { conversation, messages: readMessages.all(conversationId).reverse() }
   })
 
+  type SessionParams = { id: string; conversationId: string }
+  const titleSchema = { type: 'string', minLength: 1, maxLength: 100 }
+  app.post<{ Params: { id: string }; Body: { title: string } }>('/api/projects/:id/conversations', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['title'], properties: { title: titleSchema } } },
+  }, async (request, reply) => {
+    const { id } = request.params
+    if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+    const title = request.body.title.trim()
+    if (!title) return reply.code(400).send({ message: 'Gib der Session einen Namen.' })
+    const conversationId = randomUUID()
+    insertChat.run(conversationId, id, title, new Date().toISOString())
+    return reply.code(201).send({ conversation: projectChat.get(conversationId, id) })
+  })
+
+  app.patch<{ Params: SessionParams; Body: { title?: string; archived?: boolean } }>(
+    '/api/projects/:id/conversations/:conversationId', {
+      schema: { body: { type: 'object', additionalProperties: false, minProperties: 1,
+        properties: { title: titleSchema, archived: { type: 'boolean' } } } },
+    }, async (request, reply) => {
+      const { id, conversationId } = request.params
+      const conversation = projectChat.get(conversationId, id)
+      if (!projectExists(id) || !conversation) return reply.code(404).send({ message: 'Session nicht gefunden.' })
+      const title = request.body.title?.trim() ?? String(conversation.title)
+      if (!title) return reply.code(400).send({ message: 'Gib der Session einen Namen.' })
+      if (request.body.archived && activeAgent?.run.projectId === id
+        && findLink.get(activeAgent.run.id)?.conversationId === conversationId) {
+        return reply.code(409).send({ message: 'Diese Session hat einen aktiven Agentenlauf.' })
+      }
+      const archivedAt = request.body.archived === undefined ? conversation.archivedAt
+        : request.body.archived ? conversation.archivedAt ?? new Date().toISOString() : null
+      updateChat.run(title, archivedAt ?? null, conversationId, id)
+      return { conversation: projectChat.get(conversationId, id) }
+    },
+  )
+
   app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
 
   type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string } }
@@ -183,9 +230,11 @@ export function registerRunEvents(
     if (!prompt) return reply.code(400).send({ message: 'Gib eine Aufgabe ein.' })
 
     const existing = request.body.conversationId
-    if (existing && !projectChat.get(existing, id)) {
+    const session = existing ? projectChat.get(existing, id) : undefined
+    if (existing && !session) {
       return reply.code(404).send({ message: 'Unterhaltung nicht gefunden.' })
     }
+    if (session?.archivedAt) return reply.code(409).send({ message: 'Stelle die Session vor dem nächsten Prompt wieder her.' })
     const conversationId = existing ?? randomUUID()
     const history = existing ? recentMessages.all(existing).reverse() : []
     const agentPrompt = history.length
@@ -198,7 +247,7 @@ export function registerRunEvents(
     try {
       const now = new Date().toISOString()
       db.exec('BEGIN IMMEDIATE')
-      if (!existing) insertChat.run(conversationId, id, prompt.slice(0, 100), now)
+      if (!existing) insertChat.run(conversationId, id, 'Allgemein', now)
       else touchChat.run(now, conversationId)
       insertRun.run(run.id, id, run.status, now)
       insertLink.run(run.id, conversationId)

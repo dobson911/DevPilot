@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import ProjectChatHistory from './ProjectChatHistory'
+import ProjectChatHistory, { type ChatSession } from './ProjectChatHistory'
 
 type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string }
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
@@ -7,7 +7,9 @@ const statusLabels: Record<string, string> = {
   running: 'Läuft', completed: 'Abgeschlossen', interrupted: 'Unterbrochen', failed: 'Fehlgeschlagen', cancelled: 'Abgebrochen',
 }
 
-function RunOutput({ projectId, run, onFinished }: { projectId: string; run: Run; onFinished(): void }) {
+function RunOutput({ projectId, run, showEvents, onFinished }: {
+  projectId: string; run: Run; showEvents: boolean; onFinished(runId: string, status: string): void
+}) {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [connection, setConnection] = useState('Verbindung wird aufgebaut …')
   const cursor = useRef(0)
@@ -35,7 +37,7 @@ function RunOutput({ projectId, run, onFinished }: { projectId: string; run: Run
         if (event.sequence <= cursor.current) return
         cursor.current = event.sequence
         setEvents(previous => [...previous.slice(-249), event])
-        if (event.type === 'status' && event.message !== 'running') onFinished()
+        if (event.type === 'status' && event.message !== 'running') onFinished(run.id, event.message)
       }
       socket.onclose = () => {
         if (stopped) return
@@ -73,7 +75,7 @@ function RunOutput({ projectId, run, onFinished }: { projectId: string; run: Run
           {cancel && <p role="status">{cancel}</p>}
         </>
       )}
-      {events.length > 0 && (
+      {showEvents && events.length > 0 && (
         <ol className="run-events" aria-label="Ereignisse">
           {events.map(event => (
             <li key={event.sequence}>{event.type === 'status' ? (statusLabels[event.message] ?? event.message) : event.message}</li>
@@ -89,9 +91,16 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
   const [agents, setAgents] = useState<{ id: string }[]>([])
   const [agentId, setAgentId] = useState('')
   const [prompt, setPrompt] = useState('')
-  const [conversation, setConversation] = useState('')
+  const [session, setSession] = useState<ChatSession | null | undefined>(undefined)
+  const [promptSession, setPromptSession] = useState<string>()
+  const conversation = session?.id
+  const draft = promptSession === conversation ? prompt : ''
   const [chatRevision, setChatRevision] = useState(0)
   const refreshChat = useCallback(() => setChatRevision(previous => previous + 1), [])
+  const finishRun = useCallback((runId: string, status: string) => {
+    setRun(previous => previous?.id === runId ? { ...previous, status } : previous)
+    refreshChat()
+  }, [refreshChat])
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
@@ -111,7 +120,6 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
         const providers = await agentResponse.json() as { agents: { id: string }[] }
         if (!controller.signal.aborted) {
           setRun(result.run)
-          setConversation(result.run?.conversationId ?? '')
           setAgents(providers.agents)
           setAgentId(providers.agents[0]?.id ?? '')
         }
@@ -130,7 +138,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
   }, [route])
 
   async function start(kind: 'agent' | 'demo') {
-    if (pending.current) return
+    if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -142,7 +150,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
         signal: controller.signal,
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId, prompt, ...(conversation ? { conversationId: conversation } : {}) }),
+          body: JSON.stringify({ agentId, prompt: draft, ...(conversation ? { conversationId: conversation } : {}) }),
         } : {}),
       })
       if (!response.ok) {
@@ -155,7 +163,9 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
         setRun(next)
         if (kind === 'agent') {
           setPrompt('')
-          setConversation(next.conversationId ?? '')
+          if (!conversation && next.conversationId) {
+            window.localStorage.setItem(`devpilot.chat.${projectId}`, next.conversationId)
+          }
           refreshChat()
         }
       }
@@ -170,7 +180,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
   return (
     <section className="panel" aria-labelledby="run-output-heading">
       <h2 id="run-output-heading">Live-Ausgabe</h2>
-      <ProjectChatHistory projectId={projectId} conversation={conversation} onSelect={setConversation} revision={chatRevision} />
+      <ProjectChatHistory projectId={projectId} session={session ?? null} disabled={busy} onSelect={setSession} revision={chatRevision} />
       {agents.length > 0 ? (
         <form className="project-form" onSubmit={event => {
           event.preventDefault()
@@ -182,14 +192,23 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
           </select>
           <label htmlFor="agent-prompt">Aufgabe</label>
           <textarea id="agent-prompt" rows={4} maxLength={16000}
-            value={prompt} onChange={event => setPrompt(event.target.value)} required />
-          <button type="submit" className="action" disabled={busy || !prompt.trim()}>Agent starten</button>
+            value={draft} onChange={event => {
+              setPromptSession(conversation)
+              setPrompt(event.target.value)
+            }} disabled={Boolean(session?.archivedAt)} required />
+          <button type="submit" className="action" disabled={busy || session === undefined || run?.status === 'running' || Boolean(session?.archivedAt) || !draft.trim()}>Agent starten</button>
         </form>
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
-      <button type="button" className="action" disabled={busy} onClick={() => start('demo')}>Testlauf starten</button>
+      <button type="button" className="action" disabled={busy || run?.status === 'running'} onClick={() => start('demo')}>Testlauf starten</button>
       {error && <p role="alert">{error}</p>}
-      {run ? <RunOutput key={run.id} projectId={projectId} run={run} onFinished={refreshChat} />
-        : !busy && !error && <p>Es gibt noch keinen Lauf.</p>}
+      {run && (run.status === 'running' || !run.conversationId || run.conversationId === conversation) && (
+        <section aria-label="Projektlauf">
+          <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}</h3>
+          {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
+          <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
+        </section>
+      )}
+      {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}
     </section>
   )
 }
