@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
 import { registerAccess } from './access.js'
+import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
 import { createCodexAgent } from './codex-agent.js'
 import { createProjectRuntime } from './project-runtime.js'
@@ -95,6 +96,13 @@ function projectFileRoute<T>(read: (directory: string, id: string, path: string)
 
 app.get<ProjectFileRequest>('/api/projects/:id/files', { schema: { querystring: pathQuery } }, projectFileRoute(listProjectFiles))
 app.get<ProjectFileRequest>('/api/projects/:id/file', { schema: { querystring: pathQuery } }, projectFileRoute(readProjectText))
+
+await registerPreviews(app, {
+  origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
+  appOrigin: process.env.DEVPILOT_PUBLIC_ORIGIN ?? 'http://127.0.0.1:5173',
+  directory: projects.directory,
+  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+})
 
 const start = async () => {
   try {

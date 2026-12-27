@@ -231,3 +231,5 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 @media (min-width: 768px) {
   .session-footer { padding: 8px 20px 20px; }
 }
+
+.preview-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }

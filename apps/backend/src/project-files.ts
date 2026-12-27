@@ -69,7 +69,7 @@ export async function listProjectFiles(projectsDirectory: string, projectId: str
   return { entries, truncated }
 }
 
-export async function readProjectText(projectsDirectory: string, projectId: string, path: string) {
+export async function readProjectBytes(projectsDirectory: string, projectId: string, path: string, byteLimit: number) {
   const target = await resolveProjectPath(projectsDirectory, projectId, path)
   const before = await lstat(target)
   if (!before.isFile()) throw new ProjectFileError(400, 'Wähle eine reguläre Datei aus.')
@@ -81,28 +81,33 @@ export async function readProjectText(projectsDirectory: string, projectId: stri
     const metadata = await file.stat()
     if (!metadata.isFile() || metadata.nlink !== 1 || metadata.dev !== before.dev || metadata.ino !== before.ino) denied()
     if (await resolveProjectPath(projectsDirectory, projectId, path) !== target) denied()
-    if (metadata.size > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
+    if (metadata.size > byteLimit) throw new ProjectFileError(413, 'Die Datei überschreitet das Größenlimit.')
 
-    const buffer = Buffer.alloc(previewLimit + 1)
+    const buffer = Buffer.alloc(Math.min(byteLimit, metadata.size) + 1)
     let length = 0
     while (length < buffer.length) {
       const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
       if (bytesRead === 0) break
       length += bytesRead
     }
-    if (length > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
-
-    let text: string
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length))
-    } catch {
-      throw new ProjectFileError(415, 'Die Datei enthält keinen gültigen UTF-8-Text.')
-    }
-    if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) {
-      throw new ProjectFileError(415, 'Für diese Binärdatei gibt es keine Textvorschau.')
-    }
-    return { text }
+    if (length > byteLimit) throw new ProjectFileError(413, 'Die Datei überschreitet das Größenlimit.')
+    if (length > metadata.size) throw new ProjectFileError(409, 'Die Datei wurde während des Lesens geändert.')
+    return buffer.subarray(0, length)
   } finally {
     await file.close()
   }
+}
+
+export async function readProjectText(projectsDirectory: string, projectId: string, path: string) {
+  const buffer = await readProjectBytes(projectsDirectory, projectId, path, previewLimit)
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    throw new ProjectFileError(415, 'Die Datei enthält keinen gültigen UTF-8-Text.')
+  }
+  if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) {
+    throw new ProjectFileError(415, 'Für diese Binärdatei gibt es keine Textvorschau.')
+  }
+  return { text }
 }
