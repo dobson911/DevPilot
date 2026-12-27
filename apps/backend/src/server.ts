@@ -16,6 +16,7 @@ import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText }
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
 import { registerProjectNotifications } from './project-notifications.js'
+import { copyBuild, registerDeployments } from './project-deployments.js'
 import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
 const app = Fastify({
@@ -147,6 +148,39 @@ const worktrees = terminalRuntime ? {
     }
   },
 } : undefined
+const deployment = await registerDeployments(app, dataDirectory, {
+  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  acquireProject,
+  build: terminalRuntime && process.env.DEVPILOT_PREVIEW_ORIGIN ? async (id, commit, artifact) => {
+    const command = projects.checks(id).build
+    if (!command) throw new Error('Build-Schnellaktion fehlt.')
+    const workspaceId = randomUUID()
+    const base = join(realpathSync(projects.directory), '.worktrees')
+    mkdirSync(base, { recursive: true, mode: 0o750 })
+    if (realpathSync(base) !== base) throw new Error('Ungültiger Worktree-Stamm.')
+    const slot = join(base, workspaceId)
+    mkdirSync(slot, { mode: 0o750 })
+    chownSync(slot, projectIdentity.uid, projectIdentity.gid)
+    projects.prepareWorkspace(workspaceId, id, 'release:' + workspaceId)
+    try {
+      const created = await executeProjectGit(terminalRuntime, id, { operation: 'release-add', worktreeId: workspaceId, commit }, workspaceId)
+      if (!created.result || created.error) throw new Error('Der Build-Worktree konnte nicht erstellt werden.')
+      projects.activateWorkspace(workspaceId)
+      const result = await terminalRuntime.execute({ projectId: workspaceId, command, timeoutSeconds: 300 })
+      if (result.exitCode !== 0) throw new Error('Der Commit-Build ist fehlgeschlagen.')
+      await copyBuild(workspaceBase(workspaceId), workspaceId, artifact)
+    } finally {
+      try {
+        const removed = await executeProjectGit(terminalRuntime, id, { operation: 'release-remove', worktreeId: workspaceId }, workspaceId)
+        if (removed.result && !removed.error) {
+          projects.deleteWorkspace(workspaceId)
+          rmdirSync(slot)
+        }
+      } catch { app.log.warn('Release worktree cleanup failed') }
+    }
+  } : undefined,
+})
+
 registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   agents, access.authorized, acquireProject, terminalRuntime ? async id => {
     const snapshot = await executeProjectGit(terminalRuntime, id, { operation: 'snapshot' })
@@ -157,17 +191,19 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
       log('Diese Schnellaktion wurde noch nicht konfiguriert.')
       return null
     }
+    const revision = name === 'build' ? await executeProjectGit(terminalRuntime, workspaceId ?? id, { operation: 'revision' }) : undefined
     const result = await terminalRuntime.execute({
       projectId: workspaceId ?? id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
     })
-    return result.exitCode
+    const commit = (revision?.result as { commit?: string } | undefined)?.commit
+    return { exitCode: result.exitCode, commit }
   } : undefined, projects.rules, notify, worktrees ? {
     get: worktrees.get,
     async change(id, sessionId, remove) {
       const error = await worktrees.change(id, sessionId, remove)
       if (error) throw new Error(error)
     },
-  } : undefined, terminalRuntime ? async (id, runId, action) => {
+  } : undefined, deployment.verify, terminalRuntime ? async (id, runId, action) => {
     const result = await executeProjectGit(terminalRuntime, id, action === 'restore'
       ? { operation: 'restore-checkpoint', runId }
       : { operation: 'checkpoint', phase: action, runId })
@@ -350,6 +386,7 @@ app.put<ProjectWriteRequest>('/api/projects/:id/file', {
 
 const previewRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 await registerPreviews(app, {
+  deployment,
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
   startService: previewRuntime ? async (id, command, _port, signal, connect) => {
     await previewRuntime.execute({ projectId: id, command, signal, timeoutSeconds: 900, onContainer: connect })

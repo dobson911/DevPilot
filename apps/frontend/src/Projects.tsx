@@ -4,6 +4,7 @@ import ProjectFiles from './ProjectFiles'
 import ProjectToolchain from './ProjectToolchain'
 import ProjectRules from './ProjectRules'
 import ProjectRuns from './ProjectRuns'
+import ProjectDeployment from './ProjectDeployment'
 import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
 import ProjectGit from './ProjectGit'
@@ -138,6 +139,7 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
           <ProjectToolchain key={projectId} projectId={projectId} />
           <ProjectRules projectId={projectId} />
           <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
+          <ProjectDeployment key={projectId} projectId={projectId} />
           <ProjectPreview key={workingProject} projectId={workingProject ?? projectId} />
           <ProjectTerminal key={workingProject} projectId={workingProject ?? projectId} />
           <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />

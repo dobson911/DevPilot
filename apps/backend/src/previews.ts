@@ -25,13 +25,14 @@ export async function registerPreviews(app: FastifyInstance, options: {
   appOrigin: string
   directory: string | ((id: string) => string)
   projectExists(id: string): boolean
+  deployment?: { active(projectId: string): string | undefined; isActive(releaseId: string): boolean; directory: string }
   startService?: (id: string, command: [string, ...string[]], port: number, signal: AbortSignal, connect: (value: PreviewConnector) => void) => Promise<void>
   port?: number
   host?: string
 }) {
   const { origin, appOrigin, directory, projectExists, port = 8081 } = options
   const directoryFor = typeof directory === 'string' ? () => directory : directory
-  const previews = new Map<string, { folder: string; session: string; expires: number }>()
+  const previews = new Map<string, { folder: string; session: string; expires: number; deployment?: boolean }>()
   type Service = { id: string; port: number; stop: AbortController; connect?: PreviewConnector }
   let service: Service | undefined
   const tickets = new Map<string, { id: string; expires: number }>()
@@ -118,6 +119,18 @@ export async function registerPreviews(app: FastifyInstance, options: {
     return { action: `${origin}/open/${id}`, ticket: secret }
   })
 
+  app.post<ProjectParams>('/api/projects/:id/deployment/ticket', async (request, reply) => {
+    const id = options.deployment?.active(request.params.id)
+    if (!id) return reply.code(404).send({ message: 'Keine aktive Testversion.' })
+    for (const [key, ticket] of tickets) if (ticket.expires <= Date.now() || ticket.id === id) tickets.delete(key)
+    const secret = token()
+    const previous = previews.get(id)
+    if (!previous || !isActive(id)) previews.set(id, { folder: '', session: token(),
+      expires: Date.now() + sessionLifetime, deployment: true })
+    tickets.set(secret, { id, expires: Date.now() + 60000 })
+    return { action: `${origin}/open/${id}`, ticket: secret }
+  })
+
   const preview = Fastify({ bodyLimit: 512 * 1024, exposeHeadRoutes: false })
   preview.removeContentTypeParser(['application/json', 'text/plain'])
   preview.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => done(null, body))
@@ -139,7 +152,8 @@ export async function registerPreviews(app: FastifyInstance, options: {
     const secret = request.body instanceof URLSearchParams ? request.body.get('ticket') ?? '' : ''
     const ticket = tickets.get(secret)
     const access = previews.get(id)
-    if (!ticket || ticket.id !== id || ticket.expires <= Date.now() || !access || !isActive(id)) {
+    if (!ticket || ticket.id !== id || ticket.expires <= Date.now() || !access || !isActive(id)
+      || (access.deployment && !options.deployment?.isActive(id))) {
       return reply.code(403).send()
     }
     tickets.delete(secret)
@@ -153,7 +167,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
     const access = previews.get(id)
     const session = request.headers.cookie?.split(';').map(part => part.trim())
       .find(part => part.startsWith('devpilot-preview='))?.slice('devpilot-preview='.length)
-    return Boolean(access && isActive(id) && session === access.session && projectExists(id))
+    return Boolean(access && isActive(id) && session === access.session && (access.deployment ? options.deployment?.isActive(id) : projectExists(id)))
   }
 
   let activeTunnels = 0
@@ -248,7 +262,8 @@ export async function registerPreviews(app: FastifyInstance, options: {
     const type = assetTypes.get(extname(path).toLowerCase())
     if (!type || path.split('/').some(part => part.startsWith('.'))) return reply.code(404).send()
     try {
-      const data = await readProjectBytes(directoryFor(id), id, `${access.folder}/${path}`, 8 * 1024 * 1024)
+      const data = await readProjectBytes(access.deployment ? options.deployment!.directory : directoryFor(id), id,
+        access.deployment ? path : `${access.folder}/${path}`, 8 * 1024 * 1024)
       return reply.type(type).send(data)
     } catch {
       return reply.code(404).send()

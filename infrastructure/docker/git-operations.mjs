@@ -135,13 +135,23 @@ function operate(input) {
   }
   if (!initialized) throw new Error('Git ist für dieses Projekt noch nicht eingerichtet.')
 
-  if (input.operation === 'worktree-add' || input.operation === 'worktree-remove') {
+  if (input.operation === 'revision') return { commit: headExists() && changes().length === 0 ? git(['rev-parse', 'HEAD']).trim() : null }
+  if (['worktree-add', 'worktree-remove', 'release-add', 'release-remove'].includes(input.operation)) {
     const id = input.worktreeId
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || process.cwd() !== '/repository') {
       throw new Error('Ungültiger Worktree.')
     }
     const target = `/worktrees/${id}/${id}`
     const branch = `devpilot/${id}`
+    if (input.operation === 'release-add') {
+      if (typeof input.commit !== 'string' || !/^[a-f0-9]{40}$/u.test(input.commit)) throw new Error('Ungültiger Commit.')
+      git(['worktree', 'add', '--detach', target, input.commit])
+      return { created: true }
+    }
+    if (input.operation === 'release-remove') {
+      if (existsSync(target)) git(['worktree', 'remove', '--force', target])
+      return { removed: true }
+    }
     if (input.operation === 'worktree-add') {
       if (!headExists()) throw new Error('Erstelle zuerst einen Git-Commit im Hauptarbeitsstand.')
       if (existsSync(target)) {
