@@ -58,5 +58,23 @@ jobs:
           curl -fsS --retry 12 --retry-all-errors --retry-delay 2 "$address/api/session" >/dev/null
           cookie=$(login)
           curl -fsS -H "Cookie: $cookie" "$address/api/projects" | grep -q 'ARM64 Smoke Test'
+      - name: Restore into a separate data directory
+        run: |
+          set -eu
+          compose=infrastructure/docker/compose.yml
+          project_file=$(find "$DEVPILOT_DATA_DIR/projects" -mindepth 1 -maxdepth 1 -type d | head -n 1)/backup-marker.txt
+          printf '%s' 'restored project file' > "$project_file"
+          docker compose -f "$compose" down
+          umask 077
+          tar -czf "$RUNNER_TEMP/devpilot-backup.tar.gz" -C "$DEVPILOT_DATA_DIR" .
+          restored=$(mktemp -d "$RUNNER_TEMP/devpilot-restore.XXXXXX")
+          tar -xzf "$RUNNER_TEMP/devpilot-backup.tar.gz" -C "$restored"
+          export DEVPILOT_DATA_DIR="$restored"
+          docker compose -f "$compose" up --wait
+          cookie=$(curl -fsS -D - -o /dev/null -H 'Origin: https://devpilot.example.test' -H 'Content-Type: application/json' \
+            -d '{"password":"temporary-arm64-smoke-test"}' http://127.0.0.1:7180/api/session/login \
+            | sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/Ip')
+          curl -fsS -H "Cookie: $cookie" http://127.0.0.1:7180/api/projects | grep -q 'ARM64 Smoke Test'
+          grep -q 'restored project file' "$restored"/projects/*/backup-marker.txt
       - if: always()
         run: docker compose -f infrastructure/docker/compose.yml down
