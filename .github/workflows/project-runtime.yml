@@ -6,7 +6,7 @@ on:
     paths:
       - '.github/workflows/project-runtime.yml'
       - 'apps/backend/**'
-      - 'infrastructure/docker/project-runtime.Dockerfile'
+      - 'infrastructure/docker/**'
       - 'scripts/check-project-runtime.mjs'
       - 'package-lock.json'
   workflow_dispatch:
@@ -25,7 +25,7 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npm run build --workspace @devpilot/backend
-      - run: docker build -f infrastructure/docker/project-runtime.Dockerfile -t devpilot-project:local .
+      - run: docker build -f infrastructure/docker/project-runtime.Dockerfile -t devpilot-project:local infrastructure/docker
       - run: node scripts/check-project-runtime.mjs
       - run: node scripts/check-codex-adapter.mjs
       - run: node scripts/check-claude-adapter.mjs

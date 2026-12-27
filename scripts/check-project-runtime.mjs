@@ -42,6 +42,24 @@ const shell = await runtime.execute({ projectId, command: ['/bin/sh', '-i'], inp
 assert.equal(shell.exitCode, 0)
 assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'terminal')
 
+async function git(operation) {
+  let text = ''
+  const run = await runtime.execute({
+    projectId,
+    command: ['node', '/usr/local/lib/devpilot/git-operations.mjs'],
+    input: JSON.stringify(operation),
+    onOutput: (stream, chunk) => { if (stream === 'stdout') text += chunk },
+  })
+  assert.equal(run.exitCode, 0)
+  const { result, error } = JSON.parse(text)
+  assert.equal(error, undefined)
+  return result
+}
+assert.equal((await git({ operation: 'init' })).initialized, true)
+assert.match((await git({ operation: 'diff', path: 'test-output.txt' })).text, /\+ok/)
+assert.ok((await git({ operation: 'commit', paths: ['test-output.txt'], message: 'ARM64 fixture' })).commit)
+assert.ok((await git({ operation: 'status' })).changes.some(change => change.path === 'shell-output.txt'))
+
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)
 

@@ -12,6 +12,7 @@ import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
+import { registerProjectGit } from './project-git.js'
 
 const app = Fastify({
   logger: true
@@ -60,6 +61,10 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
 const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity) : undefined
 registerProjectTerminal(app, {
   runtime: terminalRuntime, authorized: access.authorized, acquireProject,
+  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+})
+registerProjectGit(app, {
+  runtime: terminalRuntime, acquireProject,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
 })
 app.addHook('onClose', async () => projects.close())

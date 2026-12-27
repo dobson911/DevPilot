@@ -236,3 +236,7 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 
 .file-draft { font-family: ui-monospace, monospace; resize: vertical; }
 .editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.git-changes { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.git-changes li { padding: 8px; border-bottom: 1px solid var(--border); min-width: 0; }
+.git-changes label { display: flex; gap: 8px; align-items: center; min-height: 44px; overflow-wrap: anywhere; }

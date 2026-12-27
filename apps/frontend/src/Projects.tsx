@@ -4,6 +4,7 @@ import ProjectFiles from './ProjectFiles'
 import ProjectRuns from './ProjectRuns'
 import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
+import ProjectGit from './ProjectGit'
 
 type Project = { id: string; name: string; createdAt: string }
 type LoadState = { kind: 'loading' | 'error' | 'missing' } | { kind: 'ready'; projects: Project[] }
@@ -133,6 +134,7 @@ export default function Projects({ projectId }: { projectId: string | null }) {
           <ProjectRuns projectId={projectId} />
           <ProjectPreview projectId={projectId} />
           <ProjectTerminal projectId={projectId} />
+          <ProjectGit projectId={projectId} />
         </>
       )}
     </div>

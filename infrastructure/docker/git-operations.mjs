@@ -1,0 +1,101 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+
+const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }
+const limit = 512 * 1024
+
+function git(args, accepted = [0]) {
+  const command = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+    '-c', 'user.name=DevPilot', '-c', 'user.email=devpilot@users.noreply.github.com', ...args]
+  try {
+    return execFileSync('git', command, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: limit })
+  } catch (error) {
+    if (accepted.includes(error.status)) return String(error.stdout ?? '')
+    throw new Error('Git konnte die Aktion nicht abschließen.')
+  }
+}
+
+function validPath(path) {
+  return typeof path === 'string' && path.length <= 2048 &&
+    !/[\\\u0000-\u001f\u007f]/u.test(path) && !path.includes(':') &&
+    path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')
+}
+
+function changes() {
+  const output = git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])
+  return output.split('\0').filter(Boolean).map(line => ({ status: line.slice(0, 2), path: line.slice(3) }))
+    .filter(change => validPath(change.path))
+}
+
+function headExists() {
+  return Boolean(git(['rev-parse', '--verify', 'HEAD'], [0, 128]).trim())
+}
+
+function commitSelected(paths, message) {
+  const pending = new Map(changes().map(change => [change.path, change.status]))
+  if (!paths.length || paths.length > 100 || !paths.every(path => validPath(path) && pending.has(path))) {
+    throw new Error('Wähle vorhandene Änderungen aus.')
+  }
+  if (typeof message !== 'string' || !message.trim() || message.length > 300) throw new Error('Gib eine Commit-Nachricht ein.')
+  const newPaths = paths.filter(path => pending.get(path) === '??')
+  const index = join('.git', 'index')
+  const backup = newPaths.length && existsSync(index) ? readFileSync(index) : undefined
+  try {
+    if (newPaths.length) git(['add', '--intent-to-add', '--', ...newPaths])
+    git(['commit', '--only', '--no-verify', '--no-gpg-sign', '-m', message.trim(), '--', ...paths])
+  } catch (error) {
+    if (newPaths.length) {
+      if (backup) {
+        const temporary = `${index}.devpilot-${randomUUID()}`
+        writeFileSync(temporary, backup, { flag: 'wx' })
+        renameSync(temporary, index)
+      } else if (existsSync(index)) {
+        unlinkSync(index)
+      }
+    }
+    throw error
+  }
+  return { commit: git(['rev-parse', 'HEAD']).trim() }
+}
+
+function operate(input) {
+  const gitEntry = '.git'
+  const initialized = existsSync(gitEntry) && lstatSync(gitEntry).isDirectory()
+  if (input.operation === 'status') return { initialized, changes: initialized ? changes() : [] }
+  if (input.operation === 'init') {
+    if (existsSync(gitEntry) && !initialized) throw new Error('Ungültiges Git-Verzeichnis.')
+    git(['init', '--initial-branch=main'])
+    return { initialized: true, changes: changes() }
+  }
+  if (!initialized) throw new Error('Git ist für dieses Projekt noch nicht eingerichtet.')
+
+  if (input.operation === 'commit') return commitSelected(input.paths, input.message)
+  const { path } = input
+  if (!validPath(path)) throw new Error('Ungültiger Projektpfad.')
+  const change = changes().find(candidate => candidate.path === path)
+  if (!change) throw new Error('Für diese Datei gibt es keine Änderung.')
+
+  if (input.operation === 'diff') {
+    const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-color']
+    if (change.status === '??') return { text: git([...diff, '--no-index', '--', '/dev/null', './' + path], [0, 1]) }
+    return { text: headExists() ? git([...diff, 'HEAD', '--', path]) : git([...diff, '--cached', '--', path]) }
+  }
+  if (input.operation === 'restore') {
+    if (!headExists() || !git(['ls-tree', '--name-only', 'HEAD', '--', path]).trim()) {
+      throw new Error('Für diese Datei gibt es keine Version im letzten Commit.')
+    }
+    git(['restore', '--source=HEAD', '--worktree', '--', path])
+    return { restored: true }
+  }
+  throw new Error('Unbekannte Git-Aktion.')
+}
+
+try {
+  const request = JSON.parse(readFileSync(0, 'utf8'))
+  console.log(JSON.stringify({ result: operate(request) }))
+} catch (error) {
+  console.log(JSON.stringify({ error: error.message }))
+}
