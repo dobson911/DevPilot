@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
+import { runStatusLabels } from './runStatusLabels'
 
 type Change = { path: string; previouslyChanged: boolean; before?: string; after?: string; fingerprint?: string }
 
-export default function RunReview({ projectId, workspaceId, runId }: { projectId: string; workspaceId: string; runId: string }) {
+export default function RunReview({ projectId, workspaceId, runId, sessionId }: { projectId: string; workspaceId: string; runId: string; sessionId: string }) {
   const [review, setReview] = useState<Change[] | null>()
+  const [verifications, setVerifications] = useState<{ id: string; name: string; status: string }[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
@@ -19,8 +21,11 @@ export default function RunReview({ projectId, workspaceId, runId }: { projectId
           signal: controller.signal, cache: 'no-store',
         })
         if (!response.ok) throw new Error()
-        const result = await response.json() as { review: Change[] | null }
-        if (!controller.signal.aborted) setReview(result.review)
+        const result = await response.json() as { review: Change[] | null; verifications: typeof verifications }
+        if (!controller.signal.aborted) {
+          setReview(result.review)
+          setVerifications(result.verifications)
+        }
       } catch {
         if (!controller.signal.aborted) setError('Änderungsbericht konnte nicht geladen werden.')
       }
@@ -76,6 +81,16 @@ export default function RunReview({ projectId, workspaceId, runId }: { projectId
           </details>
         </div>
       ))}
+      {verifications.length > 0 && <>
+        <h4>Prüfergebnisse</h4>
+        <ul className="chat-messages">
+          {verifications.map(check => <li key={check.id}>
+            <a href={`#/projekte/${projectId}/laeufe/${check.id}?session=${sessionId}`}>
+              {check.name} · {runStatusLabels[check.status] ?? check.status}
+            </a>
+          </li>)}
+        </ul>
+      </>}
       {selected.length > 0 && <form className="project-form" onSubmit={event => {
         event.preventDefault()
         if (!busy && message.trim()) void commit()

@@ -24,10 +24,13 @@ db.exec(`
 db.close()
 
 const prompts = []
+const attached = new Map()
+const agentWorkspaces = []
 let snapshot = { head: 'head', entries: [{ path: 'existing.txt', text: 'before', fingerprint: 'old' }] }
 const agent = {
   id: 'fixture',
-  async run({ prompt, signal, onReply }) {
+  async run({ projectId, prompt, signal, onReply, writableDirectories }) {
+    agentWorkspaces.push({ projectId, writableDirectories })
     prompts.push(prompt)
     if (prompt.endsWith('wait for cancellation')) {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
@@ -51,6 +54,14 @@ function open() {
       return null
     }
     return name === 'test' ? 0 : 1
+  }, projectId => projectId === 'multi' ? { guidance: 'Multi guidance', acceptance: 'Multi acceptance', writableDirectories: ['src'] }
+    : { guidance: '', acceptance: '' }, undefined, {
+    get: (id, sessionId) => attached.get(id + '/' + sessionId),
+    async change(id, sessionId, remove) {
+      const key = id + '/' + sessionId
+      if (remove) attached.delete(key)
+      else attached.set(key, 'fixture-worktree')
+    },
   })
   return app
 }
@@ -133,8 +144,13 @@ try {
   assert.doesNotMatch(prompts.at(-1), /Alpha-only history/)
   const checks = '/api/projects/alpha/checks'
   await request('POST', checks + '/other/runs', 404)
-  await request('POST', checks + '/test/runs', 201)
+  const sourceRun = await request('GET', runs + '/latest', 200)
+  await request('POST', checks + '/test/runs', 409, { sourceRunId: sourceRun.run.id, conversationId: 'legacy' })
+  const check = await request('POST', checks + '/test/runs', 201, { sourceRunId: sourceRun.run.id, conversationId: separate.id })
   assert.equal((await waitForStatus('completed')).checkName, 'test')
+  assert.equal(check.sourceSessionId, separate.id)
+  const { verifications } = await request('GET', runs + '/' + sourceRun.run.id + '/review', 200)
+  assert.deepEqual(verifications, [{ id: check.id, status: 'completed', name: 'test' }])
   await request('POST', checks + '/build/runs', 201)
   assert.equal((await waitForStatus('failed')).checkName, 'build')
   const lint = await request('POST', checks + '/lint/runs', 201)
@@ -142,6 +158,19 @@ try {
   await request('POST', runs + '/' + lint.id + '/cancel', 202)
   await waitForStatus('cancelled')
 
+  const multiSessions = '/api/projects/multi/conversations'
+  const worktreeRoute = multiSessions + '/first/worktree'
+  await request('POST', '/api/projects/beta/conversations/first/worktree', 404, { remove: false })
+  assert.equal((await request('POST', worktreeRoute, 200, { remove: false })).workspaceId, 'fixture-worktree')
+  assert.equal((await request('GET', multiSessions, 200)).conversations.find(item => item.id === 'first').workspaceId, 'fixture-worktree')
+  const worktreeRun = await request('POST', '/api/projects/multi/runs', 201, {
+    agentId: 'fixture', conversationId: 'first', prompt: 'Run in worktree',
+  })
+  assert.equal(worktreeRun.workspaceId, 'fixture-worktree')
+  for (let attempt = 0; attempt < 100 && !prompts.at(-1)?.includes('Run in worktree'); attempt++) await delay(20)
+  assert.match(prompts.at(-1), /Multi guidance/)
+  assert.match(prompts.at(-1), /Multi acceptance/)
+  assert.deepEqual(agentWorkspaces.at(-1), { projectId: 'fixture-worktree', writableDirectories: ['src'] })
   console.log('PASS: session migration, persistence, context isolation, project ownership, archive and cancellation')
 } finally {
   await app?.close()

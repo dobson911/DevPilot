@@ -4,7 +4,7 @@ import ProjectChecks from './ProjectChecks'
 import RunReview from './RunReview'
 import ProjectChatHistory, { type ChatSession } from './ProjectChatHistory'
 
-type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string; checkName?: string; workspaceId?: string }
+type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string; checkName?: string; workspaceId?: string; sourceRunId?: string; sourceSessionId?: string }
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
 
 
@@ -157,7 +157,10 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           body: JSON.stringify({ agentId, prompt: draft, ...(conversation ? { conversationId: conversation } : {}) }),
         } : kind !== 'demo' && conversation ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ conversationId: conversation }),
+          body: JSON.stringify({ conversationId: conversation,
+            sourceRunId: run?.workspaceId === session?.workspaceId && (run?.conversationId ?? run?.sourceSessionId) === conversation
+              ? run?.sourceRunId ?? run?.id : undefined,
+          }),
         } : {}),
       })
       if (!response.ok) {
@@ -214,7 +217,8 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
           <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
-          {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} />}
+          {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
+          {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

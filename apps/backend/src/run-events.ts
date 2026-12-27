@@ -62,6 +62,11 @@ export function registerRunEvents(
       text TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS conversation_messages_thread ON conversation_messages(conversation_id, id DESC);
+    CREATE TABLE IF NOT EXISTS run_verifications (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      agent_run_id TEXT NOT NULL REFERENCES runs(id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS run_verifications_agent ON run_verifications(agent_run_id);
     CREATE TABLE IF NOT EXISTS run_workspaces (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       workspace_id TEXT NOT NULL
@@ -97,12 +102,24 @@ export function registerRunEvents(
   const runById = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE id = ? AND project_id = ?')
   const dashboardRuns = db.prepare(`
     SELECT r.id, r.project_id AS projectId, r.status, r.created_at AS createdAt,
-      c.id AS conversationId, COALESCE(c.title, k.name) AS title
+      COALESCE(c.id, source.conversation_id) AS conversationId, COALESCE(c.title, k.name) AS title
     FROM runs r LEFT JOIN conversation_runs l ON l.run_id = r.id
     LEFT JOIN conversations c ON c.id = l.conversation_id AND c.project_id = r.project_id
     LEFT JOIN run_checks k ON k.run_id = r.id
+    LEFT JOIN run_verifications v ON v.run_id = r.id
+    LEFT JOIN conversation_runs source ON source.run_id = v.agent_run_id
     WHERE c.id IS NOT NULL OR k.run_id IS NOT NULL
     ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.rowid DESC LIMIT 20
+  `)
+  const storeVerification = db.prepare('INSERT INTO run_verifications VALUES (?, ?)')
+  const verificationSource = db.prepare(`
+    SELECT v.agent_run_id AS sourceRunId, l.conversation_id AS sourceSessionId
+    FROM run_verifications v JOIN conversation_runs l ON l.run_id = v.agent_run_id WHERE v.run_id = ?
+  `)
+  const verifications = db.prepare(`
+    SELECT r.id, r.status, k.name FROM run_verifications v
+    JOIN runs r ON r.id = v.run_id JOIN run_checks k ON k.run_id = r.id
+    WHERE v.agent_run_id = ? ORDER BY r.created_at DESC LIMIT 20
   `)
   const storeWorkspace = db.prepare('INSERT INTO run_workspaces VALUES (?, ?)')
   const findWorkspace = db.prepare('SELECT workspace_id AS workspaceId FROM run_workspaces WHERE run_id = ?')
@@ -178,7 +195,7 @@ export function registerRunEvents(
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     const run = activeAgent?.run.projectId === id ? activeAgent.run : latestRun.get(id) as Run | undefined
-    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id), ...findWorkspace.get(run.id) } : null }
+    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id), ...findWorkspace.get(run.id), ...verificationSource.get(run.id) } : null }
   })
 
   app.get('/api/runs', async () => ({ runs: dashboardRuns.all().filter(run => projectExists(String(run.projectId))) }))
@@ -187,7 +204,7 @@ export function registerRunEvents(
     const { id, runId } = request.params
     const run = projectExists(id) ? runById.get(runId, id) : undefined
     if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
-    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId), ...findWorkspace.get(runId) } }
+    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId), ...findWorkspace.get(runId), ...verificationSource.get(runId) } }
   })
 
   app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/review', async (request, reply) => {
@@ -196,10 +213,10 @@ export function registerRunEvents(
       return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
     }
     const saved = readReview.get(runId)
-    return { review: saved ? JSON.parse(String(saved.review)) : null }
+    return { review: saved ? JSON.parse(String(saved.review)) : null, verifications: verifications.all(runId) }
   })
 
-  app.post<{ Params: { id: string; name: string }; Body?: { conversationId?: string } }>(
+  app.post<{ Params: { id: string; name: string }; Body?: { conversationId?: string; sourceRunId?: string } }>(
     '/api/projects/:id/checks/:name/runs', async (request, reply) => {
     const { id, name } = request.params
     if (!projectExists(id) || !['build', 'test', 'lint'].includes(name)) {
@@ -210,6 +227,14 @@ export function registerRunEvents(
       return reply.code(404).send({ message: 'Session nicht gefunden.' })
     }
     const workspaceId = conversationId ? worktrees?.get(id, conversationId) : undefined
+    const sourceRunId = request.body?.sourceRunId
+    if (sourceRunId) {
+      const source = typeof sourceRunId === 'string' ? runById.get(sourceRunId, id) : undefined
+      if (!conversationId || !source || source.status === 'running' || findLink.get(String(source.id))?.conversationId !== conversationId
+        || findWorkspace.get(String(source.id))?.workspaceId !== workspaceId) {
+        return reply.code(409).send({ message: 'Der Prüflauf gehört nicht zum gewählten Agentenlauf und Arbeitsstand.' })
+      }
+    }
     if (!runCheck) return reply.code(503).send({ message: 'Die isolierte Laufzeit ist noch nicht verfügbar.' })
     if (activeAgent) return reply.code(409).send({ message: 'Es läuft bereits ein Auftrag.' })
     const release = acquireProject(id)
@@ -219,6 +244,7 @@ export function registerRunEvents(
       db.exec('BEGIN IMMEDIATE')
       insertRun.run(run.id, id, run.status, new Date().toISOString())
       insertCheck.run(run.id, name)
+      if (sourceRunId) storeVerification.run(run.id, sourceRunId)
       if (workspaceId) storeWorkspace.run(run.id, workspaceId)
       db.exec('COMMIT')
       publish(run, 'status', 'running')
@@ -246,7 +272,7 @@ export function registerRunEvents(
       release()
     })
     activeAgent = { run, controller, done }
-    return reply.code(201).send({ ...run, canCancel: true, checkName: name, workspaceId })
+    return reply.code(201).send({ ...run, canCancel: true, checkName: name, workspaceId, ...verificationSource.get(run.id) })
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {
