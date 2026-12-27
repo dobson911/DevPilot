@@ -213,3 +213,14 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 @media (min-width: 1000px) {
   .project-files { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: start; }
 }
+
+.run-events {
+  margin: 0;
+  padding: 8px 12px 8px 36px;
+  max-height: 20rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #10131d;
+  overflow-wrap: anywhere;
+}

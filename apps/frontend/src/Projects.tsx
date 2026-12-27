@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import ProjectFiles from './ProjectFiles'
+import ProjectRuns from './ProjectRuns'
 
 type Project = { id: string; name: string; createdAt: string }
 type LoadState = { kind: 'loading' | 'error' | 'missing' } | { kind: 'ready'; projects: Project[] }
@@ -124,7 +125,12 @@ export default function Projects({ projectId }: { projectId: string | null }) {
           )
         )}
       </section>
-      {projectId && load.kind === 'ready' && <ProjectFiles projectId={projectId} />}
+      {projectId && load.kind === 'ready' && (
+        <>
+          <ProjectFiles projectId={projectId} />
+          <ProjectRuns projectId={projectId} />
+        </>
+      )}
     </div>
   )
 }

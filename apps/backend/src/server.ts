@@ -1,11 +1,15 @@
 import { fileURLToPath } from 'node:url'
 import Fastify from "fastify";
+import websocket from '@fastify/websocket'
+import { registerRunEvents } from './run-events.js'
 import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText } from './project-files.js'
 
 const app = Fastify({
   logger: true
 });
+
+await app.register(websocket, { options: { maxPayload: 4096 } })
 
 app.get("/api/health", async () => {
   return {
@@ -16,7 +20,9 @@ app.get("/api/health", async () => {
   };
 });
 
-const projects = openProjects(process.env.DEVPILOT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url)))
+const dataDirectory = process.env.DEVPILOT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url))
+const projects = openProjects(dataDirectory)
+registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)))
 app.addHook('onClose', async () => projects.close())
 
 app.get('/api/projects', async () => projects.list())
