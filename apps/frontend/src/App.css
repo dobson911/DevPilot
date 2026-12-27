@@ -233,3 +233,6 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 }
 
 .preview-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+
+.file-draft { font-family: ui-monospace, monospace; resize: vertical; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }

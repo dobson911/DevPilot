@@ -1,6 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, opendir, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { lstat, open, opendir, realpath, rename, unlink } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 const previewLimit = 256 * 1024
 const directoryLimit = 1000
@@ -57,7 +58,7 @@ export async function listProjectFiles(projectsDirectory: string, projectId: str
   let truncated = false
 
   for await (const entry of directory) {
-    if (!entry.isDirectory() && !entry.isFile()) continue
+    if ((!entry.isDirectory() && !entry.isFile()) || entry.name.startsWith('.devpilot-save-')) continue
     if (entries.length === directoryLimit) {
       truncated = true
       break
@@ -102,12 +103,57 @@ export async function readProjectText(projectsDirectory: string, projectId: stri
   const buffer = await readProjectBytes(projectsDirectory, projectId, path, previewLimit)
   let text: string
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
   } catch {
     throw new ProjectFileError(415, 'Die Datei enthält keinen gültigen UTF-8-Text.')
   }
   if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) {
     throw new ProjectFileError(415, 'Für diese Binärdatei gibt es keine Textvorschau.')
   }
-  return { text }
+  return { text, version: versionOf(buffer) }
+}
+
+function versionOf(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+export async function writeProjectText(
+  projectsDirectory: string, projectId: string, path: string, text: string, expectedVersion: string,
+) {
+  const target = await resolveProjectPath(projectsDirectory, projectId, path)
+  const current = await readProjectText(projectsDirectory, projectId, path)
+  const conflict = () => new ProjectFileError(409, 'Die Datei wurde geändert. Lade sie neu, bevor du speicherst.')
+  if (current.version !== expectedVersion) throw conflict()
+  const original = await lstat(target)
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.length > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
+  if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) throw new ProjectFileError(415, 'Speichere gültigen Text.')
+
+  const temporary = join(dirname(target), `.devpilot-save-${randomUUID()}`)
+  let created = false
+  let replaced = false
+  try {
+    const file = await open(temporary, 'wx', original.mode & 0o777)
+    created = true
+    try {
+      if (process.platform !== 'win32') {
+        await file.chown(original.uid, original.gid)
+        await file.chmod(original.mode & 0o777)
+      }
+      await file.writeFile(bytes)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+
+    const latest = await readProjectText(projectsDirectory, projectId, path)
+    const metadata = await lstat(target)
+    if (latest.version !== expectedVersion || metadata.ino !== original.ino || metadata.dev !== original.dev ||
+        await resolveProjectPath(projectsDirectory, projectId, path) !== target) throw conflict()
+    await rename(temporary, target)
+    replaced = true
+    return { text, version: versionOf(bytes) }
+  } finally {
+    if (created && !replaced) await unlink(temporary)
+  }
 }

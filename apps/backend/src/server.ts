@@ -9,7 +9,8 @@ import { createCodexAgent } from './codex-agent.js'
 import { createClaudeAgent } from './claude-agent.js'
 import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
-import { listProjectFiles, ProjectFileError, readProjectText } from './project-files.js'
+import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
+import { createProjectLocks } from './project-locks.js'
 
 const app = Fastify({
   logger: true
@@ -52,7 +53,9 @@ if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
     { kind: 'claude', network: agentNetwork })))
 }
-registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)), agents, access.authorized)
+const acquireProject = createProjectLocks()
+registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  agents, access.authorized, acquireProject)
 app.addHook('onClose', async () => projects.close())
 
 app.get('/api/projects', async () => projects.list())
@@ -112,6 +115,44 @@ function projectFileRoute<T>(read: (directory: string, id: string, path: string)
 
 app.get<ProjectFileRequest>('/api/projects/:id/files', { schema: { querystring: pathQuery } }, projectFileRoute(listProjectFiles))
 app.get<ProjectFileRequest>('/api/projects/:id/file', { schema: { querystring: pathQuery } }, projectFileRoute(readProjectText))
+
+type ProjectWriteRequest = ProjectFileRequest & { Body: { text: string; version: string } }
+app.put<ProjectWriteRequest>('/api/projects/:id/file', {
+  schema: {
+    querystring: pathQuery,
+    body: {
+      type: 'object', required: ['text', 'version'], additionalProperties: false,
+      properties: { text: { type: 'string' }, version: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
+    },
+  },
+  bodyLimit: 1600000,
+}, async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) {
+    return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  }
+  const release = acquireProject(id)
+  if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung. Versuche es danach erneut.' })
+
+  try {
+    return await writeProjectText(projects.directory, id, request.query.path ?? '', request.body.text, request.body.version)
+  } catch (error) {
+    if (error instanceof ProjectFileError) {
+      return reply.code(error.statusCode).send({
+        message: error.message, ...(error.statusCode === 409 ? { code: 'FILE_CHANGED' } : {}),
+      })
+    }
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return reply.code(404).send({ message: 'Datei nicht gefunden.' })
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+      return reply.code(403).send({ message: 'Datei kann nicht gespeichert werden.' })
+    }
+    request.log.error({ err: error }, 'Project file write failed')
+    return reply.code(500).send({ message: 'Datei konnte nicht gespeichert werden.' })
+  } finally {
+    release()
+  }
+})
 
 await registerPreviews(app, {
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,

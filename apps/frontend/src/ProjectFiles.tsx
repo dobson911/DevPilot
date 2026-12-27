@@ -104,8 +104,90 @@ function Directory({ projectId, path, selectedPath, onSelect }: DirectoryProps) 
   )
 }
 
+type TextDocument = { text: string; version: string }
+
+function TextEditor({
+  projectId, file, initial, reload,
+}: { projectId: string; file: FileSelection; initial: TextDocument; reload(): void }) {
+  const [document, setDocument] = useState(initial)
+  const [draft, setDraft] = useState(initial.text)
+  const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  async function save() {
+    if (saving || conflict || draft === document.text) return
+    setSaving(true)
+    setMessage('')
+    setFailed(false)
+
+    try {
+      const usesCrLf = document.text.includes('\r\n') && !document.text.replaceAll('\r\n', '').includes('\n')
+      const text = usesCrLf ? draft.replace(/\r?\n/g, '\r\n') : draft
+      const query = new URLSearchParams({ path: file.path })
+      const response = await fetch(`/api/projects/${projectId}/file?${query}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, version: document.version }),
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        setConflict(response.status === 409 && result.code === 'FILE_CHANGED')
+        setFailed(true)
+        setMessage(result.message ?? 'Die Datei konnte nicht gespeichert werden.')
+        return
+      }
+      setDocument(result as TextDocument)
+      setDraft(result.text)
+      setEditing(false)
+      setMessage('Datei gespeichert.')
+    } catch {
+      setFailed(true)
+      setMessage('Speichern konnte nicht bestätigt werden. Prüfe den Dateistand vor einem erneuten Versuch.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      {message && <p role={failed ? 'alert' : 'status'}>{message}</p>}
+      {editing ? (
+        <form className="project-form" onSubmit={event => {
+          event.preventDefault()
+          void save()
+        }}>
+          <label htmlFor="file-draft">Dateiinhalt</label>
+          <textarea id="file-draft" className="file-draft" rows={10} value={draft} disabled={saving}
+            onChange={event => setDraft(event.target.value)} />
+          <div className="editor-actions">
+            <button type="submit" className="action" disabled={saving || conflict || draft === document.text}>Speichern</button>
+            {conflict ? <button type="button" className="action" onClick={reload}>Entwurf verwerfen und neu laden</button>
+              : <button type="button" className="action" disabled={saving} onClick={() => {
+                setDraft(document.text)
+                setMessage('')
+                setEditing(false)
+              }}>Abbrechen</button>}
+          </div>
+        </form>
+      ) : (
+        <>
+          {document.text ? <pre className="text-preview" tabIndex={0}><code>{document.text}</code></pre>
+            : <p>Diese Datei ist leer.</p>}
+          <button type="button" className="action" onClick={() => {
+            setMessage('')
+            setEditing(true)
+          }}>Datei bearbeiten</button>
+        </>
+      )}
+    </>
+  )
+}
+
 function TextPreview({ projectId, file }: { projectId: string; file: FileSelection }) {
-  const { result, retry } = useProjectFile<{ text: string }>(projectId, 'file', file.path)
+  const { result, retry } = useProjectFile<TextDocument>(projectId, 'file', file.path)
 
   return (
     <>
@@ -118,8 +200,7 @@ function TextPreview({ projectId, file }: { projectId: string; file: FileSelecti
         </>
       )}
       {result.kind === 'ready' && (
-        result.value.text ? <pre className="text-preview" tabIndex={0}><code>{result.value.text}</code></pre>
-          : <p>Diese Datei ist leer.</p>
+        <TextEditor projectId={projectId} file={file} initial={result.value} reload={retry} />
       )}
     </>
   )

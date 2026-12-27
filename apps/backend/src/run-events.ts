@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
+import type { AcquireProject } from './project-locks.js'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -20,6 +21,7 @@ const retainedEvents = 250
 export function registerRunEvents(
   app: FastifyInstance, directory: string, projectExists: (id: string) => boolean, agents: AgentAdapter[] = [],
   authorized: (request: FastifyRequest) => boolean = () => true,
+  acquireProject: AcquireProject = () => () => {},
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -137,9 +139,16 @@ export function registerRunEvents(
     const prompt = request.body.prompt.trim()
     if (!prompt) return reply.code(400).send({ message: 'Gib eine Aufgabe ein.' })
 
+    const release = acquireProject(id)
+    if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
     const run = { id: randomUUID(), projectId: id, status: 'running' }
-    insertRun.run(run.id, id, run.status, new Date().toISOString())
-    publish(run, 'status', 'running')
+    try {
+      insertRun.run(run.id, id, run.status, new Date().toISOString())
+      publish(run, 'status', 'running')
+    } catch (error) {
+      release()
+      throw error
+    }
     const controller = new AbortController()
 
     const execute = async () => {
@@ -160,7 +169,10 @@ export function registerRunEvents(
 
     const done = Promise.resolve().then(execute).catch(() => {
       request.log.error('Could not persist final agent status')
-    }).finally(() => { activeAgent = undefined })
+    }).finally(() => {
+      activeAgent = undefined
+      release()
+    })
     activeAgent = { run, controller, done }
     return reply.code(201).send({ ...run, canCancel: true })
   })
