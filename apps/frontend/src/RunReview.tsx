@@ -10,6 +10,8 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [canRestore, setCanRestore] = useState(false)
+  const [confirmRestore, setConfirmRestore] = useState(false)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -21,10 +23,11 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
           signal: controller.signal, cache: 'no-store',
         })
         if (!response.ok) throw new Error()
-        const result = await response.json() as { review: Change[] | null; verifications: typeof verifications }
+        const result = await response.json() as { review: Change[] | null; verifications: typeof verifications; canRestore: boolean }
         if (!controller.signal.aborted) {
           setReview(result.review)
           setVerifications(result.verifications)
+          setCanRestore(result.canRestore)
         }
       } catch {
         if (!controller.signal.aborted) setError('Änderungsbericht konnte nicht geladen werden.')
@@ -54,6 +57,26 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
       setError(error instanceof Error ? error.message : 'Commit fehlgeschlagen.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function restore() {
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/projects/${projectId}/runs/${runId}/restore`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }),
+      })
+      const data = await response.json() as { message?: string }
+      if (!response.ok) throw new Error(data.message ?? 'Wiederherstellung fehlgeschlagen.')
+      setCanRestore(false)
+      setSelected([])
+      setNotice('Projektdateien auf den Stand vor dem Lauf zurückgesetzt.')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Wiederherstellung fehlgeschlagen.')
+    } finally {
+      setBusy(false)
+      setConfirmRestore(false)
     }
   }
 
@@ -91,6 +114,16 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
           </li>)}
         </ul>
       </>}
+      {canRestore && <div className="project-form">
+        {confirmRestore ? <>
+          <p>Projektdateien auf den Stand vor diesem Agentenlauf zurücksetzen?</p>
+          <div className="session-actions">
+            <button type="button" className="action" disabled={busy} onClick={() => void restore()}>Wiederherstellung bestätigen</button>
+            <button type="button" className="action" disabled={busy} onClick={() => setConfirmRestore(false)}>Abbrechen</button>
+          </div>
+        </> : <button type="button" className="action" disabled={busy}
+          onClick={() => setConfirmRestore(true)}>Änderungen dieses Laufs rückgängig machen</button>}
+      </div>}
       {selected.length > 0 && <form className="project-form" onSubmit={event => {
         event.preventDefault()
         if (!busy && message.trim()) void commit()

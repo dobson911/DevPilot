@@ -99,6 +99,19 @@ assert.ok((await git({ operation: 'commit', paths: ['test-output.txt'], message:
 assert.equal((await git({ operation: 'worktree-remove', worktreeId }, projectId, worktreeId)).removed, true)
 assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'stale')
 
+const checkpointId = randomUUID()
+assert.equal((await git({ operation: 'checkpoint', runId: checkpointId, phase: 'before' })).saved, true)
+await writeFile(join(project, 'test-output.txt'), 'modified')
+await writeFile(join(project, 'temporary.txt'), 'new')
+assert.equal((await git({ operation: 'checkpoint', runId: checkpointId, phase: 'after' })).saved, true)
+await writeFile(join(project, 'test-output.txt'), 'conflict')
+assert.match((await git({ operation: 'restore-checkpoint', runId: checkpointId })).error, /seit dem Lauf/)
+await writeFile(join(project, 'test-output.txt'), 'modified')
+assert.equal((await git({ operation: 'restore-checkpoint', runId: checkpointId })).restored, true)
+assert.equal(await readFile(join(project, 'test-output.txt'), 'utf8'), 'ok')
+assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'stale')
+await assert.rejects(readFile(join(project, 'temporary.txt')), { code: 'ENOENT' })
+
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)
 

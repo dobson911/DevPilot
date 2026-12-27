@@ -1,17 +1,18 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' }
 const limit = 512 * 1024
 
-function git(args, accepted = [0]) {
+function git(args, accepted = [0], options = {}) {
   const command = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
     '-c', 'user.name=DevPilot', '-c', 'user.email=devpilot@users.noreply.github.com', ...args]
   try {
-    return execFileSync('git', command, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: limit })
+    return execFileSync('git', command, { env: { ...env, ...options.env }, input: options.input, encoding: options.binary ? 'buffer' : 'utf8', stdio: [options.input ? 'pipe' : 'ignore', 'pipe', 'pipe'], maxBuffer: limit })
   } catch (error) {
     if (accepted.includes(error.status)) return String(error.stdout ?? '')
     throw new Error('Git konnte die Aktion nicht abschließen.')
@@ -55,6 +56,40 @@ function snapshot() {
     return { ...change, text, fingerprint: fingerprint(change, text) }
   })
   return { head: git(['rev-parse', '--verify', 'HEAD'], [0, 128]).trim(), entries }
+}
+
+function worktreeTree() {
+  snapshot()
+  const directory = mkdtempSync(join(tmpdir(), 'devpilot-checkpoint-'))
+  const options = { env: { GIT_INDEX_FILE: join(directory, 'index') } }
+  try {
+    if (headExists()) git(['read-tree', 'HEAD'], [0], options)
+    git(['add', '-A', '--', '.'], [0], options)
+    return git(['write-tree'], [0], options).trim()
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+function checkpoint(input) {
+  const { runId } = input
+  if (typeof runId !== 'string' || !/^[a-f0-9-]{36}$/u.test(runId)) throw new Error('Ungültiger Lauf.')
+  const base = 'refs/devpilot/checkpoints/' + runId
+  if (input.operation === 'checkpoint') {
+    if (input.phase !== 'before' && input.phase !== 'after') throw new Error('Ungültiger Checkpoint.')
+    git(['update-ref', base + '/' + input.phase, worktreeTree()])
+    return { saved: true }
+  }
+  const before = git(['rev-parse', '--verify', base + '/before'], [0, 128]).trim()
+  const after = git(['rev-parse', '--verify', base + '/after'], [0, 128]).trim()
+  if (!before || !after) throw new Error('Für diesen Lauf ist kein Checkpoint verfügbar.')
+  if (after !== worktreeTree()) throw new Error('Die Projektdateien wurden seit dem Lauf geändert.')
+  const patch = git(['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-color', after, before], [0], { binary: true })
+  if (patch.length) {
+    git(['apply', '--check', '--whitespace=nowarn', '-'], [0], { input: patch })
+    git(['apply', '--whitespace=nowarn', '-'], [0], { input: patch })
+  }
+  return { restored: true }
 }
 
 function commitSelected(paths, message, expected) {
@@ -125,6 +160,7 @@ function operate(input) {
     }
     return { removed: true }
   }
+  if (input.operation === 'checkpoint' || input.operation === 'restore-checkpoint') return checkpoint(input)
   if (input.operation === 'snapshot') return snapshot()
   if (input.operation === 'commit') return commitSelected(input.paths, input.message, input.expected)
   const { path } = input

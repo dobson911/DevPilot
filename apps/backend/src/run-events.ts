@@ -28,6 +28,7 @@ export function registerRunEvents(
   projectRules?: (projectId: string) => { guidance: string; acceptance: string; writableDirectories?: string[] },
   notify?: (run: Run & { conversationId?: string }) => void,
   worktrees?: { get(id: string, sessionId: string): string | undefined; change(id: string, sessionId: string, remove: boolean): Promise<void> },
+  checkpoints?: (id: string, runId: string, action: 'before' | 'after' | 'restore') => Promise<string | undefined>,
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -67,6 +68,10 @@ export function registerRunEvents(
       agent_run_id TEXT NOT NULL REFERENCES runs(id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS run_verifications_agent ON run_verifications(agent_run_id);
+    CREATE TABLE IF NOT EXISTS run_checkpoints (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      restored INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS agent_queue (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       agent_id TEXT NOT NULL,
@@ -126,6 +131,9 @@ export function registerRunEvents(
     JOIN runs r ON r.id = v.run_id JOIN run_checks k ON k.run_id = r.id
     WHERE v.agent_run_id = ? ORDER BY r.created_at DESC LIMIT 20
   `)
+  const recordCheckpoint = db.prepare('INSERT INTO run_checkpoints (run_id) VALUES (?)')
+  const usableCheckpoint = db.prepare('SELECT 1 FROM run_checkpoints WHERE run_id = ? AND restored = 0')
+  const markRestored = db.prepare('UPDATE run_checkpoints SET restored = 1 WHERE run_id = ?')
   const insertQueued = db.prepare('INSERT INTO agent_queue VALUES (?, ?, ?)')
   db.exec("DELETE FROM agent_queue WHERE run_id IN (SELECT id FROM runs WHERE status != 'queued')")
   const removeQueued = db.prepare('DELETE FROM agent_queue WHERE run_id = ?')
@@ -234,8 +242,33 @@ export function registerRunEvents(
       return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
     }
     const saved = readReview.get(runId)
-    return { review: saved ? JSON.parse(String(saved.review)) : null, verifications: verifications.all(runId) }
+    return { review: saved ? JSON.parse(String(saved.review)) : null, verifications: verifications.all(runId), canRestore: Boolean(checkpoints && usableCheckpoint.get(runId)) }
   })
+
+  app.post<{ Params: { id: string; runId: string }; Body: { confirmed: true } }>(
+    '/api/projects/:id/runs/:runId/restore', {
+      schema: { body: { type: 'object', additionalProperties: false, required: ['confirmed'],
+        properties: { confirmed: { const: true } } } },
+    }, async (request, reply) => {
+      const { id, runId } = request.params
+      if (!projectExists(id) || !runById.get(runId, id) || !checkpoints || !usableCheckpoint.get(runId)) {
+        return reply.code(404).send({ message: 'Für diesen Lauf ist kein Checkpoint verfügbar.' })
+      }
+      const release = acquireProject(id)
+      if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
+      try {
+        const workspace = findWorkspace.get(runId)?.workspaceId
+        const failure = await checkpoints(workspace ? String(workspace) : id, runId, 'restore')
+        if (failure) return reply.code(409).send({ message: failure })
+        markRestored.run(runId)
+        return { restored: true }
+      } catch {
+        return reply.code(503).send({ message: 'Der Checkpoint konnte nicht wiederhergestellt werden.' })
+      } finally {
+        release()
+      }
+    },
+  )
 
   app.post<{ Params: { id: string; name: string }; Body?: { conversationId?: string; sourceRunId?: string } }>(
     '/api/projects/:id/checks/:name/runs', async (request, reply) => {
@@ -478,6 +511,11 @@ export function registerRunEvents(
 
     const execute = async () => {
       const before = await capture()
+      const saveCheckpoint = async (phase: 'before' | 'after') => {
+        try { return Boolean(checkpoints && !await checkpoints(workspaceId ?? id, run.id, phase)) }
+        catch { return false }
+      }
+      const checkpointSaved = before ? await saveCheckpoint('before') : false
       let status = 'completed'
       try {
         controller.signal.throwIfAborted()
@@ -507,6 +545,7 @@ export function registerRunEvents(
             fingerprint: next?.fingerprint }]
         })
         storeReview.run(run.id, JSON.stringify(review))
+        if (review.length && checkpointSaved && await saveCheckpoint('after')) recordCheckpoint.run(run.id)
       }
       if (controller.signal.aborted) status = 'cancelled'
       publish(run, 'status', status)

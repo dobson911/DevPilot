@@ -167,6 +167,11 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
       const error = await worktrees.change(id, sessionId, remove)
       if (error) throw new Error(error)
     },
+  } : undefined, terminalRuntime ? async (id, runId, action) => {
+    const result = await executeProjectGit(terminalRuntime, id, action === 'restore'
+      ? { operation: 'restore-checkpoint', runId }
+      : { operation: 'checkpoint', phase: action, runId })
+    return result.error
   } : undefined)
 
 type RulesRequest = { Params: { id: string }; Body: { guidance: string; acceptance: string; writableDirectories?: string[] } }
