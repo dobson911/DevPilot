@@ -5,7 +5,7 @@ import type { createProjectRuntime } from './project-runtime.js'
 export function createClaudeAgent(runtime: ReturnType<typeof createProjectRuntime>): AgentAdapter {
   return {
     id: 'claude',
-    async run({ projectId, prompt, signal, onProgress, onReply }) {
+    async run({ projectId, prompt, signal, onProgress, onReply, writableDirectories }) {
       let completed = false
       let failed = false
       let reply = ''
@@ -27,7 +27,7 @@ export function createClaudeAgent(runtime: ReturnType<typeof createProjectRuntim
       })
 
       const result = await runtime.execute({
-        projectId, input: prompt, signal, timeoutSeconds: 300,
+        projectId, writableDirectories, input: prompt, signal, timeoutSeconds: 300,
         command: [
           'claude', '--print', '--input-format', 'text', '--output-format', 'stream-json', '--verbose',
           '--permission-mode', 'acceptEdits', '--setting-sources', '', '--strict-mcp-config',

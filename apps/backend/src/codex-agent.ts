@@ -3,6 +3,7 @@ import { jsonLines } from './agent-output.js'
 
 export interface AgentRequest {
   projectId: string
+  writableDirectories?: string[]
   prompt: string
   signal: AbortSignal
   onProgress(message: string): void
@@ -20,7 +21,7 @@ type Executor = ReturnType<typeof createProjectRuntime>
 export function createCodexAgent(runtime: Executor): AgentAdapter {
   return {
     id: 'codex',
-    async run({ projectId, prompt, signal, onProgress, onReply }) {
+    async run({ projectId, prompt, signal, onProgress, onReply, writableDirectories }) {
       let completed = false
       let reply = ''
       const output = jsonLines(value => {
@@ -41,7 +42,7 @@ export function createCodexAgent(runtime: Executor): AgentAdapter {
       })
 
       const result = await runtime.execute({
-        projectId,
+        projectId, writableDirectories,
         command: [
           'codex', '--ask-for-approval', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config',
           '--skip-git-repo-check', '--sandbox', 'workspace-write', '-',

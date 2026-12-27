@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, realpath } from 'node:fs/promises'
+import { lstat, opendir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Readable } from 'node:stream'
@@ -20,8 +20,33 @@ export async function assertRootlessDocker() {
   }
 }
 
+async function writableMounts(project: string, directories: string[]) {
+  const mounts: string[] = []
+  let inspected = 0
+
+  async function inspect(directory: string) {
+    for await (const entry of await opendir(directory)) {
+      if (++inspected > 10000) throw new Error('Zu viele Einträge in den freigegebenen Schreibordnern.')
+      const child = join(directory, entry.name)
+      const stat = await lstat(child)
+      if (stat.isDirectory()) await inspect(child)
+      if (stat.isFile() && stat.nlink > 1) throw new Error('Datei mit Hardlinks im Schreibordner.')
+    }
+  }
+
+  for (const directory of directories) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(directory)) throw new Error('Ungültiger Schreibordner.')
+    const path = join(project, directory)
+    if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new Error('Schreibordner fehlt oder ist verlinkt.')
+    await inspect(path)
+    mounts.push('--mount', `type=bind,"source=${path.replaceAll('"', '""')}",target=/workspace/${directory},bind-recursive=disabled`)
+  }
+  return mounts
+}
+
 type RunOptions = {
   projectId: string
+  writableDirectories?: string[]
   command: readonly [string, ...string[]]
   input?: string | Readable
   timeoutSeconds?: number
@@ -58,6 +83,8 @@ export function createProjectRuntime(
         if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) {
           throw new Error('Das Projektverzeichnis ist kein regulärer Ordner.')
         }
+        const directories = options.writableDirectories
+        const writable = directories ? await writableMounts(path, directories) : []
         const source = '"source=' + path.replaceAll('"', '""') + '"'
         const image = profile.kind === 'offline' ? 'devpilot-project:local' : `devpilot-${profile.kind}:local`
         const network = profile.kind === 'offline' ? 'none' : profile.network
@@ -83,7 +110,7 @@ export function createProjectRuntime(
           '--cpus=1', '--memory=512m', '--memory-swap=512m', '--pids-limit=96',
           '--log-driver=none', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,mode=1777',
           '--env', 'HOME=/tmp', ...gatewayEnvironment, '--workdir', '/workspace',
-          '--mount', `type=bind,${source},target=/workspace`,
+          '--mount', `type=bind,${source},target=/workspace${directories ? ',readonly,bind-recursive=disabled' : ''}`, ...writable,
           ...(input === undefined ? [] : ['--interactive']), '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
         ], { timeout: controlTimeout, windowsHide: true })
         created = true

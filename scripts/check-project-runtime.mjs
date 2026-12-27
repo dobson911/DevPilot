@@ -60,6 +60,24 @@ assert.match((await git({ operation: 'diff', path: 'test-output.txt' })).text, /
 assert.ok((await git({ operation: 'commit', paths: ['test-output.txt'], message: 'ARM64 fixture' })).commit)
 assert.ok((await git({ operation: 'status' })).changes.some(change => change.path === 'shell-output.txt'))
 
+await mkdir(join(project, 'allowed'))
+await writeFile(join(project, 'protected.txt'), 'protected')
+const restricted = await runtime.execute({
+  projectId, writableDirectories: ['allowed'],
+  command: ['node', '-e', `
+    const assert = require('node:assert/strict')
+    const fs = require('node:fs')
+    fs.writeFileSync('allowed/restricted.txt', 'ok')
+    assert.throws(() => fs.writeFileSync('protected.txt', 'failed'))
+    fs.symlinkSync('../protected.txt', 'allowed/link')
+    assert.throws(() => fs.writeFileSync('allowed/link', 'failed'))
+    assert.throws(() => fs.linkSync('protected.txt', 'allowed/hardlink'))
+  `],
+})
+assert.equal(restricted.exitCode, 0)
+assert.equal(await readFile(join(project, 'protected.txt'), 'utf8'), 'protected')
+assert.equal(await readFile(join(project, 'allowed', 'restricted.txt'), 'utf8'), 'ok')
+
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)
 

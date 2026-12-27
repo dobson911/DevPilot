@@ -25,6 +25,7 @@ export function registerRunEvents(
   acquireProject: AcquireProject = () => () => {},
   gitSnapshot?: (projectId: string) => Promise<GitSnapshot | undefined>,
   runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void) => Promise<number | null>,
+  projectRules?: (projectId: string) => { guidance: string; acceptance: string; writableDirectories?: string[] },
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -326,6 +327,9 @@ export function registerRunEvents(
       ? 'Bisheriger Gesprächsverlauf zur Einordnung (JSON):\n' + JSON.stringify(history)
         + '\n\nAktuelle Aufgabe:\n' + prompt
       : prompt
+    const rules = projectRules?.(id)
+    const instructions = rules && (rules.guidance || rules.acceptance || rules.writableDirectories)
+      ? 'Projektvorgaben (JSON):\n' + JSON.stringify(rules) + '\n\n' : ''
     const release = acquireProject(id)
     if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
     const run = { id: randomUUID(), projectId: id, status: 'running' }
@@ -356,7 +360,8 @@ export function registerRunEvents(
       try {
         controller.signal.throwIfAborted()
         await agent.run({
-          projectId: id, prompt: agentPrompt, signal: controller.signal,
+          projectId: id, prompt: instructions + agentPrompt, signal: controller.signal,
+          writableDirectories: rules?.writableDirectories,
           onReply: message => {
             if (!controller.signal.aborted) insertMessage.run(conversationId, 'assistant', message.slice(0, 16000))
           },

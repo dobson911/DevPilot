@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import ProjectFiles from './ProjectFiles'
+import ProjectRules from './ProjectRules'
 import ProjectRuns from './ProjectRuns'
 import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
@@ -131,6 +132,7 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
       {projectId && load.kind === 'ready' && (
         <>
           <ProjectFiles projectId={projectId} />
+          <ProjectRules projectId={projectId} />
           <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} />
           <ProjectPreview projectId={projectId} />
           <ProjectTerminal projectId={projectId} />

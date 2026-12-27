@@ -105,7 +105,35 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
       projectId: id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
     })
     return result.exitCode
-  } : undefined)
+  } : undefined, projects.rules)
+
+type RulesRequest = { Params: { id: string }; Body: { guidance: string; acceptance: string; writableDirectories?: string[] } }
+app.get<RulesRequest>('/api/projects/:id/rules', async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  return projects.rules(id)
+})
+app.put<RulesRequest>('/api/projects/:id/rules', {
+  schema: { body: { type: 'object', additionalProperties: false, required: ['guidance', 'acceptance'],
+    properties: {
+      guidance: { type: 'string', maxLength: 4000 },
+      acceptance: { type: 'string', maxLength: 4000 },
+      writableDirectories: { type: 'array', uniqueItems: true, maxItems: 12,
+        items: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$' } },
+    },
+  } },
+}, async (request, reply) => {
+  const { id } = request.params
+  if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  const release = acquireProject(id)
+  if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
+  try {
+    projects.saveRules(id, request.body)
+    return projects.rules(id)
+  } finally {
+    release()
+  }
+})
 
 const checkNames = ['build', 'test', 'lint']
 const checkArguments = { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', maxLength: 300 } }

@@ -20,6 +20,10 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
         name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
         created_at TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS project_rules (
+        project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
+        rules TEXT NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS project_checks (
         project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
         commands TEXT NOT NULL
@@ -43,10 +47,19 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
   const get = database.prepare('SELECT id, name, created_at AS createdAt FROM projects WHERE id = ?')
   const insert = database.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)')
 
+  const getRules = database.prepare('SELECT rules FROM project_rules WHERE project_id = ?')
+  const saveRules = database.prepare('INSERT INTO project_rules VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET rules = excluded.rules')
   const getChecks = database.prepare('SELECT commands FROM project_checks WHERE project_id = ?')
   const saveChecks = database.prepare('INSERT INTO project_checks VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET commands = excluded.commands')
 
   return {
+    rules(id: string): { guidance: string; acceptance: string; writableDirectories?: string[] } {
+      const row = getRules.get(id)
+      return row ? JSON.parse(String(row.rules)) : { guidance: '', acceptance: '' }
+    },
+    saveRules(id: string, rules: object) {
+      saveRules.run(id, JSON.stringify(rules))
+    },
     checks(id: string): Record<string, [string, ...string[]]> {
       const row = getChecks.get(id)
       return row ? JSON.parse(String(row.commands)) : {}
