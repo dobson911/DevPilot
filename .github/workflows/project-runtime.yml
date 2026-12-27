@@ -1,0 +1,29 @@
+name: Project runtime ARM64
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/project-runtime.yml'
+      - 'apps/backend/**'
+      - 'infrastructure/docker/project-runtime.Dockerfile'
+      - 'scripts/check-project-runtime.mjs'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run build --workspace @devpilot/backend
+      - run: docker build -f infrastructure/docker/project-runtime.Dockerfile -t devpilot-project:local .
+      - run: node scripts/check-project-runtime.mjs
