@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chownSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
+import { chownSync, mkdirSync, renameSync, readdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -26,6 +26,10 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
         session_id TEXT NOT NULL,
         ready INTEGER NOT NULL DEFAULT 0,
         UNIQUE (project_id, session_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS github_projects (
+        project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
+        slug TEXT NOT NULL, base TEXT NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS project_toolchains (
         project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
@@ -63,6 +67,8 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
   const insertWorkspace = database.prepare('INSERT INTO project_workspaces (id, project_id, session_id) VALUES (?, ?, ?)')
   const activateWorkspace = database.prepare('UPDATE project_workspaces SET ready = 1 WHERE id = ?')
   const deleteWorkspace = database.prepare('DELETE FROM project_workspaces WHERE id = ?')
+  const gitHubProject = database.prepare('SELECT slug, base FROM github_projects WHERE project_id = ?')
+  const insertGitHub = database.prepare('INSERT INTO github_projects VALUES (?, ?, ?)')
   const getToolchain = database.prepare('SELECT profile FROM project_toolchains WHERE project_id = ?')
   const saveToolchain = database.prepare('INSERT INTO project_toolchains VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET profile = excluded.profile')
   const getRules = database.prepare('SELECT rules FROM project_rules WHERE project_id = ?')
@@ -85,6 +91,27 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
     },
     deleteWorkspace(id: string) {
       deleteWorkspace.run(id)
+    },
+    github(id: string): { slug: string; base: string } | undefined {
+      return gitHubProject.get(id) as { slug: string; base: string } | undefined
+    },
+    importGitHub(slug: string, branch: string, staged: string): Project {
+      const project = { id: randomUUID(), name: slug.split('/')[1]!, createdAt: new Date().toISOString() }
+      const path = join(projectDirectory, project.id)
+      database.exec('BEGIN IMMEDIATE')
+      let moved = false
+      try {
+        insert.run(project.id, project.name, project.createdAt)
+        insertGitHub.run(project.id, slug, branch)
+        renameSync(staged, path)
+        moved = true
+        database.exec('COMMIT')
+        return project
+      } catch (error) {
+        if (database.isTransaction) database.exec('ROLLBACK')
+        if (moved) renameSync(path, staged)
+        throw error
+      }
     },
     toolchain(id: string): 'node24' | 'python311' {
       return getToolchain.get(id)?.profile === 'python311' ? 'python311' : 'node24'

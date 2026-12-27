@@ -76,3 +76,16 @@ Aktiviere auf dem Motorola unter **Einstellungen → Benachrichtigungen** den Em
 In **Projektlaufzeit** stehen Node.js 24 und Python 3.11 zur Auswahl. Beide Toolchains stammen aus demselben ARM64-Image. Der Container erhält das ausgewählte Profil über `DEVPILOT_TOOLCHAIN`. Jeder Lauf erhält einen frischen Paketcache im RAM mit 48 MiB Obergrenze.
 
 Abhängigkeiten vor dem Lauf beziehen und im Projekt verfügbar machen. Node-Projekte können bereitgestellte npm-Tarballs über `npm cache add ./vendor/paket.tgz` in den aktuellen Cache laden und anschließend `npm ci --offline` ausführen. Für Python beispielsweise `python3 -m venv .venv` und `.venv/bin/pip install --no-index --find-links vendor/wheels -r requirements.txt` verwenden. Die Archive müssen zum Zielsystem ARM64 passen und alle benötigten transitiven Abhängigkeiten abdecken.
+
+
+## GitHub-Import und Entwurfs-Pull-Requests
+
+Öffentliche GitHub-Repositories lassen sich über **Projekte → GitHub-Repository importieren** beziehen. Für private Imports und Schreibvorgänge ergänze `-f infrastructure/docker/compose.github.yml`. Setze `DEVPILOT_GITHUB_REPOSITORIES` auf die kommaseparierten Repositories im Format `owner/repo`. `DEVPILOT_GITHUB_TOKEN_FILE` muss auf eine private Datei außerhalb des Repositories verweisen. Beschränke das GitHub-Token auf diese Repositories mit Contents und Pull Requests jeweils Lesen/Schreiben sowie Checks Lesen.
+
+Für einen Pull Request einen Session-Worktree anlegen, Änderungen committen und im GitHub-Bereich den angezeigten Commit freigeben. DevPilot pusht ausschließlich den Session-Branch. Für den Import gelten 20.000 KiB Repository-Größe und 32 MiB Checkout-Größe. Der Git-Bundle-Export ist auf 512 KiB begrenzt. Damit ist die erste Version für kleinere Pi-Projekte gedacht.
+
+## Dynamische Vorschau und interne Testversion
+
+Die dynamische Vorschau startet einen einzelnen Projektdienst für bis zu 15 Minuten. Der Dienst lauscht innerhalb des Containers auf Loopback. Verwende relative Links und konfiguriere bei Frameworks mit absoluten Asset- oder HMR-URLs den Vorschaupfad `/p/<workspace-id>/`.
+
+Für eine interne Testversion die Build-Schnellaktion mit einem sauberen Git-Arbeitsstand erfolgreich ausführen. Die Veröffentlichung baut den gewählten Commit in einem getrennten Worktree. Das Ergebnis muss in `dist/` liegen und eine `index.html` enthalten. Die aktive Version bleibt bei einem Build-Fehler erhalten. Der Versionswechsel kann über **Interne Testversion** zurückgenommen werden.

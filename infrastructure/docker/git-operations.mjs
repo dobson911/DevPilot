@@ -135,6 +135,17 @@ function operate(input) {
   }
   if (!initialized) throw new Error('Git ist für dieses Projekt noch nicht eingerichtet.')
 
+  if (input.operation === 'export-branch') {
+    const branch = git(['branch', '--show-current']).trim()
+    const commit = git(['rev-parse', '--verify', 'HEAD']).trim()
+    if (!/^devpilot\/[a-f0-9-]{36}$/u.test(branch) || input.commit !== commit) {
+      throw new Error('Bestätige den aktuellen Commit eines Session-Worktrees.')
+    }
+    const pack = git(['bundle', 'create', '-', 'HEAD'], [0], { binary: true })
+    return { branch, commit, bundle: pack.toString('base64') }
+  }
+  if (input.operation === 'branch') return { branch: git(['branch', '--show-current']).trim(),
+    commit: headExists() ? git(['rev-parse', 'HEAD']).trim() : null }
   if (input.operation === 'revision') return { commit: headExists() && changes().length === 0 ? git(['rev-parse', 'HEAD']).trim() : null }
   if (['worktree-add', 'worktree-remove', 'release-add', 'release-remove'].includes(input.operation)) {
     const id = input.worktreeId

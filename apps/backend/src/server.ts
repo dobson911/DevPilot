@@ -16,6 +16,7 @@ import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText }
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
 import { registerProjectNotifications } from './project-notifications.js'
+import { registerGitHub } from './github-projects.js'
 import { copyBuild, registerDeployments } from './project-deployments.js'
 import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
@@ -288,6 +289,21 @@ registerProjectGit(app, {
 })
 app.addHook('onClose', async () => projects.close())
 
+const githubTokenFile = process.env.DEVPILOT_GITHUB_TOKEN_FILE
+if (githubTokenFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Private GitHub-Zugänge benötigen HTTPS.')
+registerGitHub(app, {
+  directory: projects.directory,
+  token: githubTokenFile ? readFileSync(githubTokenFile, 'utf8').trim() : undefined,
+  allowed: new Set((process.env.DEVPILOT_GITHUB_REPOSITORIES ?? '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean)),
+  owner: agentNetwork ? projectIdentity : undefined,
+  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  repository: projects.github, importProject: projects.importGitHub, acquireProject, workspace: projects.workspace,
+  branch: terminalRuntime ? async (id, commit) => {
+    const result = await executeProjectGit(terminalRuntime, id, commit ? { operation: 'export-branch', commit } : { operation: 'branch' })
+    if (!result.result) throw new Error('Git-Branch konnte nicht gelesen werden.')
+    return result.result as { branch: string; commit: string; bundle?: string }
+  } : undefined,
+})
 app.get('/api/projects', async () => projects.list())
 
 app.get<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) => {

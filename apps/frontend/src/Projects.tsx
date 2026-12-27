@@ -7,6 +7,7 @@ import ProjectRuns from './ProjectRuns'
 import ProjectDeployment from './ProjectDeployment'
 import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
+import ProjectGitHub, { GitHubImport } from './ProjectGitHub'
 import ProjectGit from './ProjectGit'
 
 type Project = { id: string; name: string; createdAt: string }
@@ -86,6 +87,7 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
 
   return (
     <div className="project-view">
+      {!projectId && <GitHubImport onImport={id => { window.location.hash = '#/projekte/' + id }} />}
       {projectId ? <a className="action" href="#/projekte">← Alle Projekte</a> : (
         <section className="panel" aria-labelledby="create-heading">
           <h2 id="create-heading">Neues Projekt</h2>
@@ -142,6 +144,7 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
           <ProjectDeployment key={projectId} projectId={projectId} />
           <ProjectPreview key={workingProject} projectId={workingProject ?? projectId} />
           <ProjectTerminal key={workingProject} projectId={workingProject ?? projectId} />
+          <ProjectGitHub key={workspaceId ?? projectId} projectId={projectId} workspaceId={workspaceId} />
           <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />
         </>
       )}

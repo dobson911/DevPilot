@@ -1,0 +1,10 @@
+services:
+  backend:
+    environment:
+      DEVPILOT_GITHUB_TOKEN_FILE: /run/secrets/github_token
+      DEVPILOT_GITHUB_REPOSITORIES: "${DEVPILOT_GITHUB_REPOSITORIES:?Set the allowed owner/repository entries}"
+    secrets: [github_token]
+
+secrets:
+  github_token:
+    file: "${DEVPILOT_GITHUB_TOKEN_FILE:?Set the absolute GitHub token file path}"

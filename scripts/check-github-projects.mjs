@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Fastify from 'fastify'
+import { registerGitHub } from '../apps/backend/dist/github-projects.js'
+
+const directory = await mkdtemp(join(tmpdir(), 'devpilot-github-'))
+const app = Fastify()
+const commit = 'a'.repeat(40)
+const branchName = 'devpilot/00000000-0000-4000-8000-000000000022'
+const calls = []
+let created = false
+let expired = false
+registerGitHub(app, {
+  directory, token: 'fixture-only', allowed: new Set(['owner/private']),
+  projectExists: id => id === 'project' || id === 'other',
+  repository: () => ({ slug: 'owner/private', base: 'main' }),
+  workspace: id => id === 'workspace' ? { projectId: 'project' } : undefined,
+  importProject: () => ({ id: 'imported' }),
+  acquireProject: () => () => {},
+  branch: async (_id, expected) => ({ branch: branchName, commit, ...(expected ? { bundle: 'YQ==' } : {}) }),
+  runGit: async (_directory, args, token) => {
+    calls.push({ args, token })
+    return args[0] === 'rev-parse' ? commit : ''
+  },
+  fetchGitHub: async (url, options) => {
+    const link = new URL(String(url))
+    assert.equal(link.hostname, 'api.github.com')
+    const privateRepo = link.pathname.includes('/private')
+    assert.equal(options.headers.Authorization, privateRepo ? 'Bearer fixture-only' : undefined)
+    if (expired) return new Response('', { status: 401 })
+    if (options.method === 'POST') {
+      assert.deepEqual(JSON.parse(options.body), { title: 'Review', head: branchName, base: 'main', draft: true })
+      created = true
+      return Response.json({ number: 7, head: { sha: commit } })
+    }
+    if (link.pathname.endsWith('/pulls')) return Response.json(created ? [{ number: 7, head: { sha: commit } }] : [])
+    if (link.pathname.endsWith('/check-runs')) {
+      assert.match(link.pathname, new RegExp(commit))
+      return Response.json({ check_runs: [{ name: 'CI', status: 'completed', conclusion: 'success' }] })
+    }
+    return Response.json({ size: 15, default_branch: 'main' })
+  },
+})
+
+try {
+  assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'https://other.invalid/repo' } })).statusCode, 400)
+  for (const repo of ['owner/public', 'owner/private']) {
+    assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo } })).statusCode, 201)
+  }
+  assert.equal(calls.find(call => call.args.includes('https://github.com/owner/public.git')).token, undefined)
+  assert.equal(calls.find(call => call.args.includes('https://github.com/owner/private.git')).token, 'fixture-only')
+  const url = '/api/projects/project/github/workspace'
+  const submit = (target, sha = commit) => app.inject({ method: 'POST', url: target,
+    payload: { title: 'Review', commit: sha, confirmed: true } })
+  assert.equal((await submit('/api/projects/other/github/workspace')).statusCode, 403)
+  assert.equal((await submit(url, 'b'.repeat(40))).statusCode, 409)
+  assert.equal((await submit(url)).json().number, 7)
+  const push = calls.find(call => call.args[0] === 'push')
+  assert.ok(push.args.includes('refs/heads/exported:refs/heads/' + branchName))
+  assert.equal((await app.inject(url)).json().checks[0].conclusion, 'success')
+  expired = true
+  const refused = await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'owner/private' } })
+  assert.equal(refused.statusCode, 422)
+  assert.match(refused.body, /HTTP 401/)
+  console.log('PASS: repository allowlist, import, commit verification, draft PR and checks using a GitHub fixture')
+} finally {
+  await app.close()
+  await rm(directory, { force: true, recursive: true })
+}
