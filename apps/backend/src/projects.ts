@@ -20,6 +20,13 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
         name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
         created_at TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS project_workspaces (
+        id TEXT PRIMARY KEY NOT NULL,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        session_id TEXT NOT NULL,
+        ready INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (project_id, session_id)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS project_rules (
         project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
         rules TEXT NOT NULL
@@ -47,12 +54,32 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
   const get = database.prepare('SELECT id, name, created_at AS createdAt FROM projects WHERE id = ?')
   const insert = database.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)')
 
+  const getWorkspace = database.prepare('SELECT id, project_id AS projectId FROM project_workspaces WHERE id = ? AND ready = 1')
+  const sessionWorkspace = database.prepare('SELECT id, ready FROM project_workspaces WHERE project_id = ? AND session_id = ?')
+  const insertWorkspace = database.prepare('INSERT INTO project_workspaces (id, project_id, session_id) VALUES (?, ?, ?)')
+  const activateWorkspace = database.prepare('UPDATE project_workspaces SET ready = 1 WHERE id = ?')
+  const deleteWorkspace = database.prepare('DELETE FROM project_workspaces WHERE id = ?')
   const getRules = database.prepare('SELECT rules FROM project_rules WHERE project_id = ?')
   const saveRules = database.prepare('INSERT INTO project_rules VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET rules = excluded.rules')
   const getChecks = database.prepare('SELECT commands FROM project_checks WHERE project_id = ?')
   const saveChecks = database.prepare('INSERT INTO project_checks VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET commands = excluded.commands')
 
   return {
+    workspace(id: string): { id: string; projectId: string } | undefined {
+      return getWorkspace.get(id) as { id: string; projectId: string } | undefined
+    },
+    sessionWorkspace(id: string, sessionId: string): { id: string; ready: number } | undefined {
+      return sessionWorkspace.get(id, sessionId) as { id: string; ready: number } | undefined
+    },
+    prepareWorkspace(id: string, projectId: string, sessionId: string) {
+      insertWorkspace.run(id, projectId, sessionId)
+    },
+    activateWorkspace(id: string) {
+      activateWorkspace.run(id)
+    },
+    deleteWorkspace(id: string) {
+      deleteWorkspace.run(id)
+    },
     rules(id: string): { guidance: string; acceptance: string; writableDirectories?: string[] } {
       const row = getRules.get(id)
       return row ? JSON.parse(String(row.rules)) : { guidance: '', acceptance: '' }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 type Change = { path: string; previouslyChanged: boolean; before?: string; after?: string; fingerprint?: string }
 
-export default function RunReview({ projectId, runId }: { projectId: string; runId: string }) {
+export default function RunReview({ projectId, workspaceId, runId }: { projectId: string; workspaceId: string; runId: string }) {
   const [review, setReview] = useState<Change[] | null>()
   const [selected, setSelected] = useState<string[]>([])
   const [message, setMessage] = useState('')
@@ -36,7 +36,7 @@ export default function RunReview({ projectId, runId }: { projectId: string; run
     try {
       const expected = Object.fromEntries((review ?? []).filter(change => selected.includes(change.path))
         .map(change => [change.path, change.fingerprint]))
-      const response = await fetch(`/api/projects/${projectId}/git`, {
+      const response = await fetch(`/api/projects/${workspaceId}/git`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ operation: 'commit', paths: selected, expected, message }),
       })

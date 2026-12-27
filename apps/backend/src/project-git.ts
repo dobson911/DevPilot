@@ -6,10 +6,10 @@ type Runtime = ReturnType<typeof createProjectRuntime>
 type Entry = { path: string; text: string; fingerprint: string }
 export type GitSnapshot = { head: string; entries: Entry[] }
 
-export async function executeProjectGit(runtime: Runtime, id: string, input: object) {
+export async function executeProjectGit(runtime: Runtime, id: string, input: object, manageWorktreeId?: string) {
   let output = ''
   const result = await runtime.execute({
-    projectId: id,
+    projectId: id, manageWorktreeId,
     command: ['node', '/usr/local/lib/devpilot/git-operations.mjs'],
     input: JSON.stringify(input),
     timeoutSeconds: 30,

@@ -1,5 +1,7 @@
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { chownSync, mkdirSync, readFileSync, rmdirSync, lstatSync, realpathSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
 import { registerAccess } from './access.js'
@@ -85,31 +87,87 @@ const projectIdentity = {
 if (agentNetwork) await assertRootlessDocker()
 const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
 const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
-  { kind: 'codex', network: agentNetwork }))] : []
+  { kind: 'codex', network: agentNetwork }, projects.workspace))] : []
 if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
-    { kind: 'claude', network: agentNetwork })))
+    { kind: 'claude', network: agentNetwork }, projects.workspace)))
 }
 const pushFile = process.env.DEVPILOT_PUSH_VAPID_FILE
 if (pushFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Web Push benötigt einen geschützten HTTPS-Zugang.')
 const notify = registerProjectNotifications(app, dataDirectory, pushFile ? JSON.parse(readFileSync(pushFile, 'utf8')) : undefined)
-const acquireProject = createProjectLocks()
-const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity) : undefined
+const acquireLock = createProjectLocks()
+const acquireProject = (id: string) => acquireLock(projects.workspace(id)?.projectId ?? id)
+const workspaceExists = (id: string) => projectIdPattern.test(id) && Boolean(projects.get(id) || projects.workspace(id))
+const workspaceBase = (id: string) => {
+  if (!projects.workspace(id)) return projects.directory
+  const root = join(realpathSync(projects.directory), '.worktrees', id)
+  if (realpathSync(root) !== root) throw new Error('Ungültiger Worktree-Pfad.')
+  return root
+}
+const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace) : undefined
+const worktrees = terminalRuntime ? {
+  get(id: string, sessionId: string) {
+    const workspace = projects.sessionWorkspace(id, sessionId)
+    return workspace?.ready ? workspace.id : undefined
+  },
+  async change(id: string, sessionId: string, remove: boolean) {
+    const existing = projects.sessionWorkspace(id, sessionId)
+    if (remove && !existing) return
+    if (!remove && existing?.ready) return
+    const workspaceId = existing?.id ?? randomUUID()
+    const base = join(realpathSync(projects.directory), '.worktrees')
+    try {
+      mkdirSync(base, { recursive: true, mode: 0o750 })
+      if (realpathSync(base) !== base) throw new Error()
+      const slot = join(base, workspaceId)
+      try {
+        mkdirSync(slot, { mode: 0o750 })
+        chownSync(slot, projectIdentity.uid, projectIdentity.gid)
+      } catch (error) {
+        if (!existing || !(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error
+      }
+      if (!lstatSync(slot).isDirectory() || realpathSync(slot) !== slot) throw new Error()
+      if (!existing) projects.prepareWorkspace(workspaceId, id, sessionId)
+      const operation = remove ? 'worktree-remove' : 'worktree-add'
+      const result = await executeProjectGit(terminalRuntime, id, { operation, worktreeId: workspaceId }, workspaceId)
+      if (result.error) {
+        if (!existing?.ready && !remove) {
+          try { rmdirSync(slot); projects.deleteWorkspace(workspaceId) } catch { /* Retain an interrupted checkout for retry. */ }
+        }
+        return result.error
+      }
+      if (remove) {
+        projects.deleteWorkspace(workspaceId)
+        try { rmdirSync(slot) } catch { /* Preserve any unexpected data. */ }
+      } else {
+        projects.activateWorkspace(workspaceId)
+      }
+    } catch {
+      return 'Der Git-Worktree konnte nicht verwaltet werden.'
+    }
+  },
+} : undefined
 registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   agents, access.authorized, acquireProject, terminalRuntime ? async id => {
     const snapshot = await executeProjectGit(terminalRuntime, id, { operation: 'snapshot' })
     return snapshot.result as GitSnapshot | undefined
-  } : undefined, terminalRuntime ? async (id, name, signal, log) => {
+  } : undefined, terminalRuntime ? async (id, name, signal, log, workspaceId) => {
     const command = projects.checks(id)[name]
     if (!command) {
       log('Diese Schnellaktion wurde noch nicht konfiguriert.')
       return null
     }
     const result = await terminalRuntime.execute({
-      projectId: id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
+      projectId: workspaceId ?? id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
     })
     return result.exitCode
-  } : undefined, projects.rules, notify)
+  } : undefined, projects.rules, notify, worktrees ? {
+    get: worktrees.get,
+    async change(id, sessionId, remove) {
+      const error = await worktrees.change(id, sessionId, remove)
+      if (error) throw new Error(error)
+    },
+  } : undefined)
 
 type RulesRequest = { Params: { id: string }; Body: { guidance: string; acceptance: string; writableDirectories?: string[] } }
 app.get<RulesRequest>('/api/projects/:id/rules', async (request, reply) => {
@@ -161,11 +219,11 @@ app.put<{ Params: { id: string }; Body: Record<string, string[]> }>('/api/projec
 
 registerProjectTerminal(app, {
   runtime: terminalRuntime, authorized: access.authorized, acquireProject,
-  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  projectExists: workspaceExists,
 })
 registerProjectGit(app, {
   runtime: terminalRuntime, acquireProject,
-  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  projectExists: workspaceExists,
 })
 app.addHook('onClose', async () => projects.close())
 
@@ -200,13 +258,13 @@ const pathQuery = {
 function projectFileRoute<T>(read: (directory: string, id: string, path: string) => Promise<T>) {
   return async (request: import('fastify').FastifyRequest<ProjectFileRequest>, reply: import('fastify').FastifyReply) => {
     const { id } = request.params
-    if (!projectIdPattern.test(id) || !projects.get(id)) {
+    if (!workspaceExists(id)) {
       return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     }
 
     reply.header('Cache-Control', 'no-store')
     try {
-      return await read(projects.directory, id, request.query.path ?? '')
+      return await read(workspaceBase(id), id, request.query.path ?? '')
     } catch (error) {
       if (error instanceof ProjectFileError) {
         return reply.code(error.statusCode).send({ message: error.message })
@@ -239,14 +297,14 @@ app.put<ProjectWriteRequest>('/api/projects/:id/file', {
   bodyLimit: 1600000,
 }, async (request, reply) => {
   const { id } = request.params
-  if (!projectIdPattern.test(id) || !projects.get(id)) {
+  if (!workspaceExists(id)) {
     return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
   }
   const release = acquireProject(id)
   if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung. Versuche es danach erneut.' })
 
   try {
-    return await writeProjectText(projects.directory, id, request.query.path ?? '', request.body.text, request.body.version)
+    return await writeProjectText(workspaceBase(id), id, request.query.path ?? '', request.body.text, request.body.version)
   } catch (error) {
     if (error instanceof ProjectFileError) {
       return reply.code(error.statusCode).send({
@@ -269,8 +327,8 @@ await registerPreviews(app, {
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
   appOrigin: process.env.DEVPILOT_PUBLIC_ORIGIN ?? 'http://127.0.0.1:5173',
   host: process.env.DEVPILOT_PREVIEW_BIND_HOST,
-  directory: projects.directory,
-  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  directory: workspaceBase,
+  projectExists: workspaceExists,
 })
 
 const start = async () => {

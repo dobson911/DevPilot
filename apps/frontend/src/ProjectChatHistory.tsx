@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-export type ChatSession = { id: string; title: string; archivedAt: string | null }
+export type ChatSession = { id: string; title: string; archivedAt: string | null; workspaceId?: string }
 type Message = { id: number; role: 'user' | 'assistant'; text: string }
 
 export default function ProjectChatHistory({ projectId, initialSessionId, session, disabled, onSelect, revision }: {
@@ -17,6 +17,8 @@ export default function ProjectChatHistory({ projectId, initialSessionId, sessio
   const [actionError, setActionError] = useState('')
   const [mode, setMode] = useState<'new' | 'rename'>()
   const [title, setTitle] = useState('')
+  const [worktreesAvailable, setWorktreesAvailable] = useState(false)
+  const [confirmRemoval, setConfirmRemoval] = useState(false)
   const [saving, setSaving] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const route = `/api/projects/${projectId}/conversations`
@@ -31,12 +33,13 @@ export default function ProjectChatHistory({ projectId, initialSessionId, sessio
       try {
         const response = await fetch(route, { signal: controller.signal, cache: 'no-store' })
         if (!response.ok) throw new Error()
-        const listing = await response.json() as { conversations: ChatSession[] }
+        const listing = await response.json() as { conversations: ChatSession[]; worktreesAvailable: boolean }
         if (controller.signal.aborted) return
         const preferred = selectedId ?? initialSessionId ?? window.localStorage.getItem(storageKey)
         const selected = listing.conversations.find(item => item.id === preferred)
           ?? listing.conversations.find(item => !item.archivedAt) ?? null
         setSessions(listing.conversations)
+        setWorktreesAvailable(listing.worktreesAvailable)
         onSelect(selected)
         if (selected) {
           window.localStorage.setItem(storageKey, selected.id)
@@ -59,6 +62,7 @@ export default function ProjectChatHistory({ projectId, initialSessionId, sessio
     window.localStorage.setItem(storageKey, next.id)
     onSelect(next)
     setMode(undefined)
+    setConfirmRemoval(false)
     setActionError('')
   }
 
@@ -73,12 +77,31 @@ export default function ProjectChatHistory({ projectId, initialSessionId, sessio
       })
       const result = await response.json() as { conversation?: ChatSession; message?: string }
       if (!response.ok || !result.conversation) throw new Error(result.message ?? 'Session konnte nicht gespeichert werden.')
-      const updated = result.conversation
+      const updated = { ...result.conversation, workspaceId: create ? undefined : session?.workspaceId }
       setSessions(previous => [...previous.filter(item => item.id !== updated.id), updated])
       select(updated)
       setRefresh(previous => previous + 1)
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Session konnte nicht gespeichert werden.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function changeWorktree(remove: boolean) {
+    if (!session) return
+    setSaving(true)
+    setActionError('')
+    try {
+      const response = await fetch(`${route}/${session.id}/worktree`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ remove }),
+      })
+      const data = await response.json() as { workspaceId: string | null; message?: string }
+      if (!response.ok) throw new Error(data.message ?? 'Worktree-Aktion fehlgeschlagen.')
+      select({ ...session, workspaceId: data.workspaceId ?? undefined })
+      setRefresh(previous => previous + 1)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Worktree-Aktion fehlgeschlagen.')
     } finally {
       setSaving(false)
     }
@@ -116,6 +139,27 @@ export default function ProjectChatHistory({ projectId, initialSessionId, sessio
           </button>
         </>}
       </div>
+      {session && worktreesAvailable && <div className="project-form">
+        <p>{session.workspaceId ? 'Branch devpilot/' + session.workspaceId : 'Gemeinsamer Arbeitsstand des Projekts'}</p>
+        <div className="session-actions">
+          {session.workspaceId ? (
+            <button type="button" className="action" disabled={controlsDisabled}
+              onClick={() => setConfirmRemoval(true)}>Worktree entfernen</button>
+          ) : (
+            <button type="button" className="action" disabled={controlsDisabled}
+              onClick={() => void changeWorktree(false)}>Worktree aus letztem Commit anlegen</button>
+          )}
+        </div>
+        {confirmRemoval && <div className="project-form">
+          <p>Der Git-Branch bleibt erhalten. Der Worktree muss frei von lokalen und ignorierten Dateien sein.</p>
+          <div className="session-actions">
+            <button type="button" className="action" disabled={controlsDisabled}
+              onClick={() => void changeWorktree(true)}>Entfernen bestätigen</button>
+            <button type="button" className="action" disabled={controlsDisabled}
+              onClick={() => setConfirmRemoval(false)}>Abbrechen</button>
+          </div>
+        </div>}
+      </div>}
       {mode && <form className="project-form" onSubmit={event => {
         event.preventDefault()
         if (!controlsDisabled) void save({ title: title.trim() }, mode === 'new')

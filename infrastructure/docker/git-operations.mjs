@@ -68,7 +68,7 @@ function commitSelected(paths, message, expected) {
     return Object.hasOwn(expected, path) && expected[path] === fingerprint(change, diffFor(change))
   })) throw new Error('Der Arbeitsstand wurde seit dem Agentenlauf geändert.')
   const newPaths = paths.filter(path => pending.get(path) === '??')
-  const index = join('.git', 'index')
+  const index = process.env.DEVPILOT_LINKED_WORKTREE === '1' ? git(['rev-parse', '--git-path', 'index']).trim() : join('.git', 'index')
   const backup = newPaths.length && existsSync(index) ? readFileSync(index) : undefined
   try {
     if (newPaths.length) git(['add', '--intent-to-add', '--', ...newPaths])
@@ -90,7 +90,8 @@ function commitSelected(paths, message, expected) {
 
 function operate(input) {
   const gitEntry = '.git'
-  const initialized = existsSync(gitEntry) && lstatSync(gitEntry).isDirectory()
+  const initialized = existsSync(gitEntry) && (lstatSync(gitEntry).isDirectory()
+    || (process.env.DEVPILOT_LINKED_WORKTREE === '1' && lstatSync(gitEntry).isFile()))
   if (input.operation === 'status') return { initialized, changes: initialized ? changes() : [] }
   if (input.operation === 'init') {
     if (existsSync(gitEntry) && !initialized) throw new Error('Ungültiges Git-Verzeichnis.')
@@ -99,6 +100,31 @@ function operate(input) {
   }
   if (!initialized) throw new Error('Git ist für dieses Projekt noch nicht eingerichtet.')
 
+  if (input.operation === 'worktree-add' || input.operation === 'worktree-remove') {
+    const id = input.worktreeId
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || process.cwd() !== '/repository') {
+      throw new Error('Ungültiger Worktree.')
+    }
+    const target = `/worktrees/${id}/${id}`
+    const branch = `devpilot/${id}`
+    if (input.operation === 'worktree-add') {
+      if (!headExists()) throw new Error('Erstelle zuerst einen Git-Commit im Hauptarbeitsstand.')
+      if (existsSync(target)) {
+        const actual = git(['-C', target, 'branch', '--show-current']).trim()
+        if (actual !== branch) throw new Error('Der vorhandene Worktree passt nicht zu dieser Session.')
+      } else {
+        git(['worktree', 'add', '-b', branch, target, 'HEAD'])
+      }
+      return { branch }
+    }
+    if (existsSync(target)) {
+      if (git(['-C', target, 'status', '--porcelain', '--untracked-files=all', '--ignored']).trim()) {
+        throw new Error('Der Worktree enthält lokale oder ignorierte Dateien. Räume sie vor dem Entfernen auf.')
+      }
+      git(['worktree', 'remove', target])
+    }
+    return { removed: true }
+  }
   if (input.operation === 'snapshot') return snapshot()
   if (input.operation === 'commit') return commitSelected(input.paths, input.message, input.expected)
   const { path } = input

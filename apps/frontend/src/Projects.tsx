@@ -15,6 +15,8 @@ function projectDate(project: Project) {
 }
 
 export default function Projects({ projectId, runId, sessionId }: { projectId: string | null; runId?: string; sessionId?: string }) {
+  const [workspaceId, setWorkspaceId] = useState<string>()
+  const workingProject = workspaceId ?? projectId
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [name, setName] = useState('')
@@ -131,12 +133,12 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
       </section>
       {projectId && load.kind === 'ready' && (
         <>
-          <ProjectFiles projectId={projectId} />
+          <ProjectFiles key={workingProject} projectId={workingProject ?? projectId} />
           <ProjectRules projectId={projectId} />
-          <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} />
-          <ProjectPreview projectId={projectId} />
-          <ProjectTerminal projectId={projectId} />
-          <ProjectGit projectId={projectId} />
+          <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
+          <ProjectPreview key={workingProject} projectId={workingProject ?? projectId} />
+          <ProjectTerminal key={workingProject} projectId={workingProject ?? projectId} />
+          <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />
         </>
       )}
     </div>

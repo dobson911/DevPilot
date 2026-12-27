@@ -28,7 +28,7 @@ function pathSegments(path: string) {
       /[<>:"|?*]|[. ]$/u.test(segment)
       || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(segment)
     )
-    if (!segment || segment === '.' || segment === '..' || /[\\\u0000-\u001f\u007f]/u.test(segment) || invalidWindowsName) {
+    if (!segment || segment === '.' || segment === '..' || segment.toLowerCase() === '.git' || /[\\\u0000-\u001f\u007f]/u.test(segment) || invalidWindowsName) {
       denied()
     }
   }
@@ -58,7 +58,7 @@ export async function listProjectFiles(projectsDirectory: string, projectId: str
   let truncated = false
 
   for await (const entry of directory) {
-    if ((!entry.isDirectory() && !entry.isFile()) || entry.name.startsWith('.devpilot-save-')) continue
+    if ((!entry.isDirectory() && !entry.isFile()) || entry.name.startsWith('.devpilot-save-') || entry.name.toLowerCase() === '.git') continue
     if (entries.length === directoryLimit) {
       truncated = true
       break

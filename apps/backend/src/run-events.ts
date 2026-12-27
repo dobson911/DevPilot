@@ -24,9 +24,10 @@ export function registerRunEvents(
   authorized: (request: FastifyRequest) => boolean = () => true,
   acquireProject: AcquireProject = () => () => {},
   gitSnapshot?: (projectId: string) => Promise<GitSnapshot | undefined>,
-  runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void) => Promise<number | null>,
+  runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void, workspaceId?: string) => Promise<number | null>,
   projectRules?: (projectId: string) => { guidance: string; acceptance: string; writableDirectories?: string[] },
   notify?: (run: Run & { conversationId?: string }) => void,
+  worktrees?: { get(id: string, sessionId: string): string | undefined; change(id: string, sessionId: string, remove: boolean): Promise<void> },
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -61,6 +62,10 @@ export function registerRunEvents(
       text TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS conversation_messages_thread ON conversation_messages(conversation_id, id DESC);
+    CREATE TABLE IF NOT EXISTS run_workspaces (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      workspace_id TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS run_checks (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       name TEXT NOT NULL
@@ -99,6 +104,8 @@ export function registerRunEvents(
     WHERE c.id IS NOT NULL OR k.run_id IS NOT NULL
     ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.rowid DESC LIMIT 20
   `)
+  const storeWorkspace = db.prepare('INSERT INTO run_workspaces VALUES (?, ?)')
+  const findWorkspace = db.prepare('SELECT workspace_id AS workspaceId FROM run_workspaces WHERE run_id = ?')
   const insertCheck = db.prepare('INSERT INTO run_checks VALUES (?, ?)')
   const findCheck = db.prepare('SELECT name AS checkName FROM run_checks WHERE run_id = ?')
   const insertRun = db.prepare('INSERT INTO runs (id, project_id, status, created_at) VALUES (?, ?, ?, ?)')
@@ -171,7 +178,7 @@ export function registerRunEvents(
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     const run = activeAgent?.run.projectId === id ? activeAgent.run : latestRun.get(id) as Run | undefined
-    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id) } : null }
+    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id), ...findWorkspace.get(run.id) } : null }
   })
 
   app.get('/api/runs', async () => ({ runs: dashboardRuns.all().filter(run => projectExists(String(run.projectId))) }))
@@ -180,7 +187,7 @@ export function registerRunEvents(
     const { id, runId } = request.params
     const run = projectExists(id) ? runById.get(runId, id) : undefined
     if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
-    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId) } }
+    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId), ...findWorkspace.get(runId) } }
   })
 
   app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/review', async (request, reply) => {
@@ -192,11 +199,17 @@ export function registerRunEvents(
     return { review: saved ? JSON.parse(String(saved.review)) : null }
   })
 
-  app.post<{ Params: { id: string; name: string } }>('/api/projects/:id/checks/:name/runs', async (request, reply) => {
+  app.post<{ Params: { id: string; name: string }; Body?: { conversationId?: string } }>(
+    '/api/projects/:id/checks/:name/runs', async (request, reply) => {
     const { id, name } = request.params
     if (!projectExists(id) || !['build', 'test', 'lint'].includes(name)) {
       return reply.code(404).send({ message: 'Projekt oder Schnellaktion nicht gefunden.' })
     }
+    const conversationId = request.body?.conversationId
+    if (conversationId && (typeof conversationId !== 'string' || !projectChat.get(conversationId, id))) {
+      return reply.code(404).send({ message: 'Session nicht gefunden.' })
+    }
+    const workspaceId = conversationId ? worktrees?.get(id, conversationId) : undefined
     if (!runCheck) return reply.code(503).send({ message: 'Die isolierte Laufzeit ist noch nicht verfügbar.' })
     if (activeAgent) return reply.code(409).send({ message: 'Es läuft bereits ein Auftrag.' })
     const release = acquireProject(id)
@@ -206,6 +219,7 @@ export function registerRunEvents(
       db.exec('BEGIN IMMEDIATE')
       insertRun.run(run.id, id, run.status, new Date().toISOString())
       insertCheck.run(run.id, name)
+      if (workspaceId) storeWorkspace.run(run.id, workspaceId)
       db.exec('COMMIT')
       publish(run, 'status', 'running')
     } catch (error) {
@@ -219,7 +233,7 @@ export function registerRunEvents(
       try {
         const exit = await runCheck(id, name, controller.signal, message => {
           if (!controller.signal.aborted) publish(run, 'log', message.slice(0, 2048))
-        })
+        }, workspaceId)
         if (exit === 0) status = 'completed'
       } catch {
         if (!controller.signal.aborted) publish(run, 'log', 'Die Schnellaktion konnte nicht ausgeführt werden.')
@@ -232,7 +246,7 @@ export function registerRunEvents(
       release()
     })
     activeAgent = { run, controller, done }
-    return reply.code(201).send({ ...run, canCancel: true, checkName: name })
+    return reply.code(201).send({ ...run, canCancel: true, checkName: name, workspaceId })
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {
@@ -259,7 +273,9 @@ export function registerRunEvents(
   app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    return { conversations: projectChats.all(id) }
+    return { worktreesAvailable: Boolean(worktrees), conversations: projectChats.all(id).map(session => ({
+      ...session, workspaceId: worktrees?.get(id, String(session.id)),
+    })) }
   })
 
   app.get<{ Params: { id: string; conversationId: string } }>('/api/projects/:id/conversations/:conversationId', async (request, reply) => {
@@ -304,6 +320,28 @@ export function registerRunEvents(
     },
   )
 
+  app.post<{ Params: SessionParams; Body: { remove: boolean } }>(
+    '/api/projects/:id/conversations/:conversationId/worktree', {
+      schema: { body: { type: 'object', additionalProperties: false, required: ['remove'], properties: { remove: { type: 'boolean' } } } },
+    }, async (request, reply) => {
+      const { id, conversationId } = request.params
+      if (!projectExists(id) || !projectChat.get(conversationId, id)) {
+        return reply.code(404).send({ message: 'Session nicht gefunden.' })
+      }
+      if (!worktrees) return reply.code(503).send({ message: 'Die isolierte Git-Laufzeit ist noch nicht verfügbar.' })
+      const release = acquireProject(id)
+      if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
+      try {
+        await worktrees.change(id, conversationId, request.body.remove)
+        return { workspaceId: worktrees.get(id, conversationId) ?? null }
+      } catch (error) {
+        return reply.code(422).send({ message: error instanceof Error ? error.message : 'Worktree-Aktion fehlgeschlagen.' })
+      } finally {
+        release()
+      }
+    },
+  )
+
   app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
 
   type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string } }
@@ -333,6 +371,7 @@ export function registerRunEvents(
     }
     if (session?.archivedAt) return reply.code(409).send({ message: 'Stelle die Session vor dem nächsten Prompt wieder her.' })
     const conversationId = existing ?? randomUUID()
+    const workspaceId = worktrees?.get(id, conversationId)
     const history = existing ? recentMessages.all(existing).reverse() : []
     const agentPrompt = history.length
       ? 'Bisheriger Gesprächsverlauf zur Einordnung (JSON):\n' + JSON.stringify(history)
@@ -351,6 +390,7 @@ export function registerRunEvents(
       else touchChat.run(now, conversationId)
       insertRun.run(run.id, id, run.status, now)
       insertLink.run(run.id, conversationId)
+      if (workspaceId) storeWorkspace.run(run.id, workspaceId)
       insertMessage.run(conversationId, 'user', prompt)
       db.exec('COMMIT')
       publish(run, 'status', 'running')
@@ -362,7 +402,7 @@ export function registerRunEvents(
     const controller = new AbortController()
 
     const capture = async () => {
-      try { return await gitSnapshot?.(id) } catch { return undefined }
+      try { return await gitSnapshot?.(workspaceId ?? id) } catch { return undefined }
     }
 
     const execute = async () => {
@@ -371,7 +411,7 @@ export function registerRunEvents(
       try {
         controller.signal.throwIfAborted()
         await agent.run({
-          projectId: id, prompt: instructions + agentPrompt, signal: controller.signal,
+          projectId: workspaceId ?? id, prompt: instructions + agentPrompt, signal: controller.signal,
           writableDirectories: rules?.writableDirectories,
           onReply: message => {
             if (!controller.signal.aborted) insertMessage.run(conversationId, 'assistant', message.slice(0, 16000))
@@ -408,7 +448,7 @@ export function registerRunEvents(
       release()
     })
     activeAgent = { run, controller, done }
-    return reply.code(201).send({ ...run, canCancel: true, conversationId })
+    return reply.code(201).send({ ...run, canCancel: true, conversationId, workspaceId })
   })
 
   app.post<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/cancel', async (request, reply) => {

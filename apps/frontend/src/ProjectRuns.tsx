@@ -4,7 +4,7 @@ import ProjectChecks from './ProjectChecks'
 import RunReview from './RunReview'
 import ProjectChatHistory, { type ChatSession } from './ProjectChatHistory'
 
-type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string; checkName?: string }
+type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string; checkName?: string; workspaceId?: string }
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
 
 
@@ -87,7 +87,9 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
   )
 }
 
-export default function ProjectRuns({ projectId, initialRunId, initialSessionId }: { projectId: string; initialRunId?: string; initialSessionId?: string }) {
+export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace }: {
+  projectId: string; initialRunId?: string; initialSessionId?: string; onWorkspace(id?: string): void
+}) {
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string }[]>([])
   const [agentId, setAgentId] = useState('')
@@ -95,6 +97,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
   const [session, setSession] = useState<ChatSession | null | undefined>(undefined)
   const [promptSession, setPromptSession] = useState<string>()
   const conversation = session?.id
+  useEffect(() => onWorkspace(session?.workspaceId), [onWorkspace, session?.workspaceId])
   const draft = promptSession === conversation ? prompt : ''
   const [chatRevision, setChatRevision] = useState(0)
   const refreshChat = useCallback(() => setChatRevision(previous => previous + 1), [])
@@ -152,6 +155,9 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ agentId, prompt: draft, ...(conversation ? { conversationId: conversation } : {}) }),
+        } : kind !== 'demo' && conversation ? {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conversationId: conversation }),
         } : {}),
       })
       if (!response.ok) {
@@ -208,7 +214,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
           <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
-          {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} runId={run.id} />}
+          {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

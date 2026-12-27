@@ -20,7 +20,7 @@ export async function assertRootlessDocker() {
   }
 }
 
-async function writableMounts(project: string, directories: string[]) {
+async function writableMounts(project: string, directories: string[], workdir: string) {
   const mounts: string[] = []
   let inspected = 0
 
@@ -39,7 +39,7 @@ async function writableMounts(project: string, directories: string[]) {
     const path = join(project, directory)
     if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new Error('Schreibordner fehlt oder ist verlinkt.')
     await inspect(path)
-    mounts.push('--mount', `type=bind,"source=${path.replaceAll('"', '""')}",target=/workspace/${directory},bind-recursive=disabled`)
+    mounts.push('--mount', `type=bind,"source=${path.replaceAll('"', '""')}",target=${workdir}/${directory},bind-recursive=disabled`)
   }
   return mounts
 }
@@ -47,6 +47,7 @@ async function writableMounts(project: string, directories: string[]) {
 type RunOptions = {
   projectId: string
   writableDirectories?: string[]
+  manageWorktreeId?: string
   command: readonly [string, ...string[]]
   input?: string | Readable
   timeoutSeconds?: number
@@ -58,6 +59,7 @@ export function createProjectRuntime(
   projectsDirectory: string,
   identity: { uid: number; gid: number },
   profile: RuntimeProfile = { kind: 'offline' },
+  resolveWorkspace: (id: string) => { projectId: string } | undefined = () => undefined,
 ) {
   if (!Number.isSafeInteger(identity.uid) || identity.uid <= 0 ||
       !Number.isSafeInteger(identity.gid) || identity.gid <= 0) {
@@ -79,12 +81,34 @@ export function createProjectRuntime(
       let created = false
 
       try {
-        const path = join(await realpath(projectsDirectory), projectId)
-        if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) {
-          throw new Error('Das Projektverzeichnis ist kein regulärer Ordner.')
+        const base = await realpath(projectsDirectory)
+        const owner = resolveWorkspace(projectId)
+        const manage = options.manageWorktreeId
+        if (manage && (!projectIdPattern.test(manage) || owner || profile.kind !== 'offline')) {
+          throw new Error('Ungültiger Worktree-Auftrag.')
+        }
+        const worktreeId = owner ? projectId : manage
+        const worktreeSlot = worktreeId ? join(base, '.worktrees', worktreeId) : undefined
+        const path = owner && worktreeSlot ? join(worktreeSlot, projectId) : join(base, projectId)
+        async function verifyDirectory(directory: string) {
+          if (!(await lstat(directory)).isDirectory() || await realpath(directory) !== directory) {
+            throw new Error('Das Projektverzeichnis ist kein regulärer Ordner.')
+          }
+        }
+        await verifyDirectory(path)
+        if (worktreeSlot) await verifyDirectory(worktreeSlot)
+        const workdir = owner ? `/worktrees/${projectId}/${projectId}` : manage ? '/repository' : '/workspace'
+        const extraMounts: string[] = []
+        if (owner) {
+          const gitDirectory = join(base, owner.projectId, '.git')
+          await verifyDirectory(gitDirectory)
+          extraMounts.push('--mount', `type=bind,"source=${gitDirectory.replaceAll('"', '""')}",target=/repository/.git,bind-recursive=disabled${profile.kind !== 'offline' || options.writableDirectories ? ',readonly' : ''}`)
+        }
+        if (manage && worktreeSlot) {
+          extraMounts.push('--mount', `type=bind,"source=${worktreeSlot.replaceAll('"', '""')}",target=/worktrees/${manage},bind-recursive=disabled`)
         }
         const directories = options.writableDirectories
-        const writable = directories ? await writableMounts(path, directories) : []
+        const writable = directories ? await writableMounts(path, directories, workdir) : []
         const source = '"source=' + path.replaceAll('"', '""') + '"'
         const image = profile.kind === 'offline' ? 'devpilot-project:local' : `devpilot-${profile.kind}:local`
         const network = profile.kind === 'offline' ? 'none' : profile.network
@@ -109,8 +133,8 @@ export function createProjectRuntime(
           '--cap-drop=ALL', '--security-opt=no-new-privileges', '--network', network,
           '--cpus=1', '--memory=512m', '--memory-swap=512m', '--pids-limit=96',
           '--log-driver=none', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,mode=1777',
-          '--env', 'HOME=/tmp', ...gatewayEnvironment, '--workdir', '/workspace',
-          '--mount', `type=bind,${source},target=/workspace${directories ? ',readonly,bind-recursive=disabled' : ''}`, ...writable,
+          '--env', 'HOME=/tmp', ...gatewayEnvironment, ...(owner ? ['--env', 'DEVPILOT_LINKED_WORKTREE=1'] : []), '--workdir', workdir,
+          '--mount', `type=bind,${source},target=${workdir}${directories ? ',readonly,bind-recursive=disabled' : ''}`, ...extraMounts, ...writable,
           ...(input === undefined ? [] : ['--interactive']), '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
         ], { timeout: controlTimeout, windowsHide: true })
         created = true

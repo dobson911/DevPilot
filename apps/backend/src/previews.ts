@@ -19,12 +19,13 @@ type ProjectParams = { Params: { id: string } }
 export async function registerPreviews(app: FastifyInstance, options: {
   origin?: string
   appOrigin: string
-  directory: string
+  directory: string | ((id: string) => string)
   projectExists(id: string): boolean
   port?: number
   host?: string
 }) {
   const { origin, appOrigin, directory, projectExists, port = 8081 } = options
+  const directoryFor = typeof directory === 'string' ? () => directory : directory
   const previews = new Map<string, { folder: string; session: string; expires: number }>()
   const tickets = new Map<string, { id: string; expires: number }>()
   const isActive = (id: string) => (previews.get(id)?.expires ?? 0) > Date.now()
@@ -51,7 +52,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
 
     for (const folder of ['dist', 'public']) {
       try {
-        await readProjectBytes(directory, id, `${folder}/index.html`, 1024 * 1024)
+        await readProjectBytes(directoryFor(id), id, `${folder}/index.html`, 1024 * 1024)
         previews.set(id, { folder, session: token(), expires: Date.now() + sessionLifetime })
         return { available: true, active: true }
       } catch (error) {
@@ -120,7 +121,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
     const type = assetTypes.get(extname(path).toLowerCase())
     if (!type || path.split('/').some(part => part.startsWith('.'))) return reply.code(404).send()
     try {
-      const data = await readProjectBytes(directory, id, `${access.folder}/${path}`, 8 * 1024 * 1024)
+      const data = await readProjectBytes(directoryFor(id), id, `${access.folder}/${path}`, 8 * 1024 * 1024)
       return reply.type(type).send(data)
     } catch {
       return reply.code(404).send()

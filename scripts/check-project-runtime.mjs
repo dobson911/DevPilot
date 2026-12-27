@@ -13,7 +13,9 @@ const project = join(base, projectId)
 await mkdir(project)
 await writeFile(join(base, 'outside.txt'), 'outside')
 
-const runtime = createProjectRuntime(base, { uid: process.getuid(), gid: process.getgid() })
+const worktreeId = randomUUID()
+const runtime = createProjectRuntime(base, { uid: process.getuid(), gid: process.getgid() }, undefined,
+  id => id === worktreeId ? { projectId } : undefined)
 let output = ''
 const run = await runtime.execute({
   projectId,
@@ -42,18 +44,17 @@ const shell = await runtime.execute({ projectId, command: ['/bin/sh', '-i'], inp
 assert.equal(shell.exitCode, 0)
 assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'terminal')
 
-async function git(operation) {
+async function git(operation, id = projectId, manageWorktreeId) {
   let text = ''
   const run = await runtime.execute({
-    projectId,
+    projectId: id, manageWorktreeId,
     command: ['node', '/usr/local/lib/devpilot/git-operations.mjs'],
     input: JSON.stringify(operation),
     onOutput: (stream, chunk) => { if (stream === 'stdout') text += chunk },
   })
   assert.equal(run.exitCode, 0)
   const { result, error } = JSON.parse(text)
-  assert.equal(error, undefined)
-  return result
+  return { ...result, ...(error ? { error } : {}) }
 }
 assert.equal((await git({ operation: 'init' })).initialized, true)
 assert.match((await git({ operation: 'diff', path: 'test-output.txt' })).text, /\+ok/)
@@ -77,6 +78,26 @@ const restricted = await runtime.execute({
 assert.equal(restricted.exitCode, 0)
 assert.equal(await readFile(join(project, 'protected.txt'), 'utf8'), 'protected')
 assert.equal(await readFile(join(project, 'allowed', 'restricted.txt'), 'utf8'), 'ok')
+
+const pending = await git({ operation: 'snapshot' })
+const shellChange = pending.entries.find(entry => entry.path === 'shell-output.txt')
+assert.ok(shellChange.fingerprint)
+await writeFile(join(project, 'shell-output.txt'), 'stale')
+assert.match((await git({ operation: 'commit', paths: ['shell-output.txt'], message: 'stale',
+  expected: { 'shell-output.txt': shellChange.fingerprint } })).error, /Arbeitsstand/)
+const slot = join(base, '.worktrees', worktreeId)
+await mkdir(slot, { recursive: true })
+const linked = await git({ operation: 'worktree-add', worktreeId }, projectId, worktreeId)
+assert.equal(linked.branch, 'devpilot/' + worktreeId, JSON.stringify(linked))
+assert.equal((await git({ operation: 'status' }, worktreeId)).initialized, true)
+const worktree = join(slot, worktreeId)
+assert.equal(await readFile(join(worktree, 'test-output.txt'), 'utf8'), 'ok')
+await writeFile(join(worktree, 'test-output.txt'), 'worktree only')
+assert.equal(await readFile(join(project, 'test-output.txt'), 'utf8'), 'ok')
+assert.match((await git({ operation: 'worktree-remove', worktreeId }, projectId, worktreeId)).error, /lokale/)
+assert.ok((await git({ operation: 'commit', paths: ['test-output.txt'], message: 'Separate branch' }, worktreeId)).commit)
+assert.equal((await git({ operation: 'worktree-remove', worktreeId }, projectId, worktreeId)).removed, true)
+assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'stale')
 
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)
