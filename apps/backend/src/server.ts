@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
 import { registerAccess } from './access.js'
@@ -15,9 +16,16 @@ const app = Fastify({
 
 await app.register(websocket, { options: { maxPayload: 4096 } })
 
+const bindHost = process.env.DEVPILOT_BIND_HOST ?? '127.0.0.1'
+if (!['127.0.0.1', '::1'].includes(bindHost) && !process.env.DEVPILOT_PUBLIC_ORIGIN) {
+  throw new Error('Zugriff außerhalb von Loopback benötigt einen HTTPS-Origin.')
+}
+
 const access = registerAccess(app, {
   origin: process.env.DEVPILOT_PUBLIC_ORIGIN,
-  password: process.env.DEVPILOT_ADMIN_PASSWORD,
+  password: process.env.DEVPILOT_ADMIN_PASSWORD_FILE
+    ? readFileSync(process.env.DEVPILOT_ADMIN_PASSWORD_FILE, 'utf8').replace(/[\r\n]+$/u, '')
+    : process.env.DEVPILOT_ADMIN_PASSWORD,
 })
 
 app.get("/api/health", async () => {
@@ -100,6 +108,7 @@ app.get<ProjectFileRequest>('/api/projects/:id/file', { schema: { querystring: p
 await registerPreviews(app, {
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
   appOrigin: process.env.DEVPILOT_PUBLIC_ORIGIN ?? 'http://127.0.0.1:5173',
+  host: process.env.DEVPILOT_PREVIEW_BIND_HOST,
   directory: projects.directory,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
 })
@@ -108,7 +117,7 @@ const start = async () => {
   try {
     await app.listen({
       port: 3000,
-      host: "127.0.0.1"
+      host: bindHost
     });
   } catch (error) {
     app.log.error(error);

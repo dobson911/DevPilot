@@ -1,0 +1,57 @@
+name: Compose smoke test ARM64
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/deployment-arm64.yml'
+      - 'infrastructure/docker/**'
+      - 'apps/**'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -eu
+          install -d -m 700 "$RUNNER_TEMP/devpilot-data"
+          umask 077
+          printf '%s' 'temporary-arm64-smoke-test' > "$RUNNER_TEMP/devpilot-password"
+          {
+            echo "DEVPILOT_SERVICE_UID=$(id -u)"
+            echo "DEVPILOT_SERVICE_GID=$(id -g)"
+            echo "DEVPILOT_DATA_DIR=$RUNNER_TEMP/devpilot-data"
+            echo "DEVPILOT_ADMIN_PASSWORD_FILE=$RUNNER_TEMP/devpilot-password"
+            echo "DEVPILOT_PUBLIC_ORIGIN=https://devpilot.example.test"
+            echo "DEVPILOT_PREVIEW_ORIGIN=https://devpilot.example.test:8443"
+          } >> "$GITHUB_ENV"
+      - run: docker compose -f infrastructure/docker/compose.yml up --build --wait
+      - run: |
+          set -eu
+          address=http://127.0.0.1:7180
+          origin=https://devpilot.example.test
+          curl -fsS "$address" | grep -q '<title>DevPilot</title>'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$address/api/projects")" = 401
+          login() {
+            curl -fsS -D - -o /dev/null -H "Origin: $origin" -H 'Content-Type: application/json' \
+              -d '{"password":"temporary-arm64-smoke-test"}' "$address/api/session/login" \
+              | sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/Ip'
+          }
+          cookie=$(login)
+          test -n "$cookie"
+          curl -fsS -H "Cookie: $cookie" -H "Origin: $origin" -H 'Content-Type: application/json' \
+            -d '{"name":"ARM64 Smoke Test"}' "$address/api/projects" | grep -q 'ARM64 Smoke Test'
+          docker compose -f infrastructure/docker/compose.yml restart backend
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 2 "$address/api/session" >/dev/null
+          cookie=$(login)
+          curl -fsS -H "Cookie: $cookie" "$address/api/projects" | grep -q 'ARM64 Smoke Test'
+      - if: always()
+        run: docker compose -f infrastructure/docker/compose.yml down

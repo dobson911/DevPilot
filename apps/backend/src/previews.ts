@@ -22,6 +22,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
   directory: string
   projectExists(id: string): boolean
   port?: number
+  host?: string
 }) {
   const { origin, appOrigin, directory, projectExists, port = 8081 } = options
   const previews = new Map<string, { folder: string; session: string; expires: number }>()
@@ -126,6 +127,6 @@ export async function registerPreviews(app: FastifyInstance, options: {
     }
   })
 
-  await preview.listen({ port, host: '127.0.0.1' })
+  await preview.listen({ port, host: options.host ?? '127.0.0.1' })
   app.addHook('onClose', async () => preview.close())
 }

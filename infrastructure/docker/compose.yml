@@ -1,0 +1,45 @@
+services:
+  backend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/app.Dockerfile
+      target: backend
+    user: "${DEVPILOT_SERVICE_UID:-1000}:${DEVPILOT_SERVICE_GID:-1000}"
+    restart: unless-stopped
+    environment:
+      DEVPILOT_BIND_HOST: 0.0.0.0
+      DEVPILOT_PREVIEW_BIND_HOST: 0.0.0.0
+      DEVPILOT_DATA_DIR: /data
+      DEVPILOT_PUBLIC_ORIGIN: "${DEVPILOT_PUBLIC_ORIGIN:?Set the HTTPS DevPilot origin}"
+      DEVPILOT_PREVIEW_ORIGIN: "${DEVPILOT_PREVIEW_ORIGIN:?Set the separate HTTPS preview origin}"
+      DEVPILOT_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+    volumes:
+      - type: bind
+        source: "${DEVPILOT_DATA_DIR:?Set the absolute data directory}"
+        target: /data
+    secrets:
+      - admin_password
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/session').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 5s
+  frontend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/app.Dockerfile
+      target: frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:7180:8080"
+      - "127.0.0.1:7181:8081"
+
+secrets:
+  admin_password:
+    file: "${DEVPILOT_ADMIN_PASSWORD_FILE:?Set the absolute password file path}"
