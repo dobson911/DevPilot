@@ -348,8 +348,12 @@ app.put<ProjectWriteRequest>('/api/projects/:id/file', {
   }
 })
 
+const previewRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 await registerPreviews(app, {
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
+  startService: previewRuntime ? async (id, command, _port, signal, connect) => {
+    await previewRuntime.execute({ projectId: id, command, signal, timeoutSeconds: 900, onContainer: connect })
+  } : undefined,
   appOrigin: process.env.DEVPILOT_PUBLIC_ORIGIN ?? 'http://127.0.0.1:5173',
   host: process.env.DEVPILOT_PREVIEW_BIND_HOST,
   directory: workspaceBase,

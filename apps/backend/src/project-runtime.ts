@@ -44,10 +44,13 @@ async function writableMounts(project: string, directories: string[], workdir: s
   return mounts
 }
 
+export type PreviewConnector = (port: number) => ReturnType<typeof spawn>
+
 type RunOptions = {
   projectId: string
   writableDirectories?: string[]
   manageWorktreeId?: string
+  onContainer?(connect: PreviewConnector): void
   command: readonly [string, ...string[]]
   input?: string | Readable
   timeoutSeconds?: number
@@ -146,6 +149,11 @@ export function createProjectRuntime(
           ...(input === undefined ? [] : ['--interactive']), '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
         ], { timeout: controlTimeout, windowsHide: true })
         created = true
+        options.onContainer?.(port => {
+          if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Ungültiger Vorschauport.')
+          return spawn('docker', ['exec', '--interactive', name, 'node', '/usr/local/lib/devpilot/preview-tunnel.mjs', String(port)],
+            { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+        })
         signal?.throwIfAborted()
 
         const controller = new AbortController()

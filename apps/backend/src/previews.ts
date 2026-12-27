@@ -1,4 +1,8 @@
 import { randomBytes } from 'node:crypto'
+import { request as httpRequest } from 'node:http'
+import { Duplex } from 'node:stream'
+import type { FastifyRequest } from 'fastify'
+import type { PreviewConnector } from './project-runtime.js'
 import { extname } from 'node:path'
 import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
@@ -21,19 +25,22 @@ export async function registerPreviews(app: FastifyInstance, options: {
   appOrigin: string
   directory: string | ((id: string) => string)
   projectExists(id: string): boolean
+  startService?: (id: string, command: [string, ...string[]], port: number, signal: AbortSignal, connect: (value: PreviewConnector) => void) => Promise<void>
   port?: number
   host?: string
 }) {
   const { origin, appOrigin, directory, projectExists, port = 8081 } = options
   const directoryFor = typeof directory === 'string' ? () => directory : directory
   const previews = new Map<string, { folder: string; session: string; expires: number }>()
+  type Service = { id: string; port: number; stop: AbortController; connect?: PreviewConnector }
+  let service: Service | undefined
   const tickets = new Map<string, { id: string; expires: number }>()
   const isActive = (id: string) => (previews.get(id)?.expires ?? 0) > Date.now()
 
   app.get<ProjectParams>('/api/projects/:id/preview', async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    return { available: Boolean(origin), active: isActive(id) }
+    return { available: Boolean(origin), active: isActive(id), dynamicAvailable: Boolean(options.startService) }
   })
   if (!origin) return
 
@@ -65,12 +72,41 @@ export async function registerPreviews(app: FastifyInstance, options: {
     return reply.code(422).send({ message: 'Lege eine index.html unter dist/ oder public/ ab.' })
   })
 
+  app.post<{ Params: { id: string }; Body: { command: [string, ...string[]]; port: number } }>(
+    '/api/projects/:id/preview/service', {
+      schema: { body: { type: 'object', additionalProperties: false, required: ['command', 'port'], properties: {
+        command: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', minLength: 1, maxLength: 300 } },
+        port: { type: 'integer', minimum: 1024, maximum: 65535 },
+      } } },
+    }, async (request, reply) => {
+      const { id } = request.params
+      if (!projectExists(id) || !options.startService) return reply.code(404).send({ message: 'Dynamische Vorschau nicht verfügbar.' })
+      if (service) return reply.code(409).send({ message: 'Es läuft bereits eine dynamische Vorschau.' })
+      const { command, port: targetPort } = request.body
+      if (command.some(item => item.includes('\0'))) return reply.code(400).send({ message: 'Ungültiges Kommando.' })
+      const stop = new AbortController()
+      const current: Service = { id, port: targetPort, stop }
+      service = current
+      previews.set(id, { folder: '', session: token(), expires: Date.now() + sessionLifetime })
+      void options.startService(id, command, targetPort, stop.signal, connect => { current.connect = connect }).catch(() => {
+        if (!stop.signal.aborted) request.log.warn('Dynamic preview stopped')
+      }).finally(() => {
+        if (service === current) {
+          previews.delete(id)
+          service = undefined
+        }
+      })
+      return reply.code(202).send({ available: true, active: true, dynamicAvailable: true })
+    },
+  )
+
   app.delete<ProjectParams>('/api/projects/:id/preview', async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+    if (service?.id === id) service.stop.abort()
     previews.delete(id)
     for (const [key, ticket] of tickets) if (ticket.id === id) tickets.delete(key)
-    return { available: true, active: false }
+    return { available: true, active: false, dynamicAvailable: Boolean(options.startService) }
   })
 
   app.post<ProjectParams>('/api/projects/:id/preview/ticket', async (request, reply) => {
@@ -82,7 +118,9 @@ export async function registerPreviews(app: FastifyInstance, options: {
     return { action: `${origin}/open/${id}`, ticket: secret }
   })
 
-  const preview = Fastify({ bodyLimit: 1024 })
+  const preview = Fastify({ bodyLimit: 512 * 1024, exposeHeadRoutes: false })
+  preview.removeContentTypeParser(['application/json', 'text/plain'])
+  preview.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => done(null, body))
   preview.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' },
     (_request, body, done) => done(null, new URLSearchParams(String(body))))
   preview.addHook('onRequest', async (request, reply) => {
@@ -111,12 +149,101 @@ export async function registerPreviews(app: FastifyInstance, options: {
     ).redirect(`/p/${id}/`, 303)
   })
 
-  preview.get<{ Params: { id: string; '*': string } }>('/p/:id/*', async (request, reply) => {
-    const { id } = request.params
+  function authenticated(request: Pick<FastifyRequest, 'headers'>, id: string) {
     const access = previews.get(id)
     const session = request.headers.cookie?.split(';').map(part => part.trim())
       .find(part => part.startsWith('devpilot-preview='))?.slice('devpilot-preview='.length)
-    if (!access || !isActive(id) || !session || session !== access.session) return reply.code(403).send()
+    return Boolean(access && isActive(id) && session === access.session && projectExists(id))
+  }
+
+  let activeTunnels = 0
+
+  function bridge(connected: PreviewConnector, targetPort: number) {
+    if (activeTunnels >= 8) throw new Error('Zu viele Vorschauverbindungen.')
+    const child = connected(targetPort)
+    activeTunnels++
+    child.once('close', () => activeTunnels--)
+    const input = child.stdin
+    const output = child.stdout
+    if (!input || !output) throw new Error('Vorschautunnel nicht verfügbar.')
+    child.stderr?.resume()
+    const stream = Object.assign(Duplex.from({ writable: input, readable: output }), {
+      setTimeout() { return this },
+    })
+    child.once('error', error => stream.destroy(error))
+    stream.once('close', () => child.kill())
+    child.once('close', () => stream.destroy())
+    return stream
+  }
+
+  function servicePath(url: string, id: string) {
+    return url.slice(('/p/' + id).length) || '/'
+  }
+
+  preview.server.on('upgrade', (request, socket, head) => {
+    const match = /^\/p\/([a-f0-9-]+)\//u.exec(request.url ?? '')
+    const id = match?.[1]
+    if (!id || request.headers.host !== parsed.host || request.headers.origin !== origin
+      || !authenticated(request, id) || service?.id !== id || !service.connect
+      || request.headers.upgrade?.toLowerCase() !== 'websocket') {
+      socket.destroy()
+      return
+    }
+    let tunnel: Duplex
+    try { tunnel = bridge(service.connect, service.port) }
+    catch { socket.destroy(); return }
+    const headers = ['GET ' + servicePath(request.url ?? '/', id) + ' HTTP/1.1',
+      'Host: 127.0.0.1:' + service.port, 'Connection: Upgrade', 'Upgrade: websocket']
+    for (const key of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol']) {
+      const value = request.headers[key]
+      if (typeof value === 'string') headers.push(key + ': ' + value)
+    }
+    tunnel.write(headers.join('\r\n') + '\r\n\r\n')
+    if (head.length) tunnel.write(head)
+    const stop = () => { tunnel.destroy(); socket.destroy() }
+    const signal = service.stop.signal
+    signal.addEventListener('abort', stop, { once: true })
+    tunnel.on('error', stop).on('close', stop)
+    socket.on('error', stop).once('close', () => {
+      signal.removeEventListener('abort', stop)
+      tunnel.destroy()
+    })
+    socket.pipe(tunnel).pipe(socket)
+  })
+
+  preview.route<{ Params: { id: string; '*': string } }>({
+    method: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], url: '/p/:id/*',
+    async handler(request, reply) {
+    const { id } = request.params
+    const access = previews.get(id)
+    if (!access || !authenticated(request, id)) return reply.code(403).send()
+    if (service?.id === id && !access.folder) {
+      const connect = service.connect
+      const targetPort = service.port
+      if (!connect) return reply.code(503).send('Die Projektvorschau startet.')
+      if (request.method !== 'GET' && request.method !== 'HEAD' && request.headers.origin !== origin) return reply.code(403).send()
+      try {
+        const upstream = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+          const out = httpRequest({ hostname: '127.0.0.1', port: targetPort, path: servicePath(request.url, id),
+            method: request.method, createConnection: () => bridge(connect, targetPort),
+            headers: { ...(request.headers['content-type'] ? { 'content-type': request.headers['content-type'] } : {}) },
+          }, resolve)
+          const timer = setTimeout(() => out.destroy(new Error('Preview timeout')), 8000)
+          out.once('response', () => clearTimeout(timer))
+          out.once('close', () => clearTimeout(timer))
+          out.once('error', reject)
+          out.end(Buffer.isBuffer(request.body) ? request.body : undefined)
+        })
+        const type = upstream.headers['content-type']
+        if (type) reply.type(type)
+        const location = upstream.headers.location
+        if (location?.startsWith('/') && !location.startsWith('//')) reply.header('Location', '/p/' + id + location)
+        return reply.code(upstream.statusCode ?? 502).send(upstream)
+      } catch {
+        return reply.code(502).send('Der Projektdienst ist noch nicht erreichbar.')
+      }
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') return reply.code(405).send()
     const path = request.params['*'] || 'index.html'
     const type = assetTypes.get(extname(path).toLowerCase())
     if (!type || path.split('/').some(part => part.startsWith('.'))) return reply.code(404).send()
@@ -126,8 +253,10 @@ export async function registerPreviews(app: FastifyInstance, options: {
     } catch {
       return reply.code(404).send()
     }
+    },
   })
 
   await preview.listen({ port, host: options.host ?? '127.0.0.1' })
+  app.addHook('preClose', async () => { service?.stop.abort() })
   app.addHook('onClose', async () => preview.close())
 }
