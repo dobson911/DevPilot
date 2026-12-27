@@ -1,0 +1,67 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, rmdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export type Project = { id: string; name: string; createdAt: string }
+
+export const projectIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+
+export function openProjects(dataDirectory: string) {
+  const projectDirectory = join(dataDirectory, 'projects')
+  mkdirSync(projectDirectory, { recursive: true })
+  const database = new DatabaseSync(join(dataDirectory, 'devpilot.sqlite'))
+
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE')
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+        created_at TEXT NOT NULL
+      ) STRICT;
+    `)
+    const known = new Set(database.prepare('SELECT id FROM projects').all().map(row => row.id))
+    // A crash before COMMIT can leave an empty directory. Preserve directories with contents.
+    for (const entry of readdirSync(projectDirectory, { withFileTypes: true })) {
+      if (entry.isDirectory() && projectIdPattern.test(entry.name) && !known.has(entry.name)) {
+        const path = join(projectDirectory, entry.name)
+        if (readdirSync(path).length === 0) rmdirSync(path)
+      }
+    }
+    database.exec('COMMIT')
+  } catch (error) {
+    database.close()
+    throw error
+  }
+
+  const list = database.prepare('SELECT id, name, created_at AS createdAt FROM projects ORDER BY created_at DESC, id')
+  const get = database.prepare('SELECT id, name, created_at AS createdAt FROM projects WHERE id = ?')
+  const insert = database.prepare('INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)')
+
+  return {
+    list: () => list.all() as Project[],
+    get: (id: string) => get.get(id) as Project | undefined,
+    create(name: string): Project {
+      const project = { id: randomUUID(), name, createdAt: new Date().toISOString() }
+      const path = join(projectDirectory, project.id)
+      database.exec('BEGIN IMMEDIATE')
+      let directoryCreated = false
+      try {
+        insert.run(project.id, project.name, project.createdAt)
+        mkdirSync(path)
+        directoryCreated = true
+        database.exec('COMMIT')
+        return project
+      } catch (error) {
+        try {
+          if (directoryCreated) rmdirSync(path)
+        } finally {
+          if (database.isTransaction) database.exec('ROLLBACK')
+        }
+        throw error
+      }
+    },
+    close: () => database.close(),
+  }
+}

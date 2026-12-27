@@ -148,3 +148,29 @@ h2 { font-size: 1.125rem; line-height: 1.35; }
 .status-error span { background: #ff9a9a; }
 button.action { font: inherit; font-weight: 600; cursor: pointer; }
 button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
+
+.project-view, .project-form { display: grid; gap: 12px; }
+.project-form input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #10131d;
+  color: inherit;
+  font: inherit;
+}
+.project-form button:disabled { opacity: 0.65; cursor: wait; }
+.project-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.project-list a {
+  display: grid;
+  gap: 3px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.project-list a:hover { background: var(--selected); }
+.project-list time { color: var(--muted); font-size: 0.875rem; }
+.project-detail h3 { margin: 0 0 4px; overflow-wrap: anywhere; }

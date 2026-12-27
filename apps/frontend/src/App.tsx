@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import SystemStatus from './SystemStatus'
+import Projects from './Projects'
 import './App.css'
 
 const pages = [
@@ -9,7 +10,10 @@ const pages = [
 ] as const
 
 function currentPage() {
-  return pages.find(({ path }) => path === window.location.hash) ?? pages[0]
+  const hash = window.location.hash
+  const detail = /^#\/projekte\/([a-zA-Z0-9-]+)$/.exec(hash)
+  const page = pages.find(({ path }) => path === (detail ? '#/projekte' : hash)) ?? pages[0]
+  return { ...page, projectId: detail?.[1] ?? null }
 }
 
 function Dashboard() {
@@ -17,7 +21,7 @@ function Dashboard() {
     <div className="dashboard">
       <section className="panel projects-panel" aria-labelledby="projects-heading">
         <h2 id="projects-heading">Projektübersicht</h2>
-        <p>Hier erscheinen deine Projekte, sobald die Projektverwaltung verfügbar ist.</p>
+        <p>Öffne ein bestehendes Projekt oder lege ein neues an.</p>
         <a className="action" href="#/projekte">Zu den Projekten <span aria-hidden="true">→</span></a>
       </section>
       <section className="panel" aria-labelledby="activity-heading">
@@ -67,19 +71,12 @@ function App() {
       </nav>
       <main id="main-content" tabIndex={-1}>
         <h1>{page.title}</h1>
-        {page.path === '#/' ? <Dashboard /> : (
+        {page.path === '#/' && <Dashboard />}
+        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} />}
+        {page.path === '#/einstellungen' && (
           <section className="panel">
-            {page.path === '#/projekte' ? (
-              <>
-                <h2>Projektliste noch nicht verfügbar</h2>
-                <p>Sobald die Projektverwaltung eingerichtet ist, kannst du hier Projekte anlegen und öffnen.</p>
-              </>
-            ) : (
-              <>
-                <h2>Konfiguration noch nicht verfügbar</h2>
-                <p>Hier kannst du später KI-Anbieter und Systemeinstellungen verwalten.</p>
-              </>
-            )}
+            <h2>Konfiguration noch nicht verfügbar</h2>
+            <p>Hier kannst du später KI-Anbieter und Systemeinstellungen verwalten.</p>
           </section>
         )}
       </main>

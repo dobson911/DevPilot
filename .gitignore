@@ -38,3 +38,6 @@ Desktop.ini
 # Temporary files
 .tmp/
 temp/
+
+# DevPilot runtime data
+/apps/backend/data/

@@ -1,0 +1,128 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+
+type Project = { id: string; name: string; createdAt: string }
+type LoadState = { kind: 'loading' | 'error' | 'missing' } | { kind: 'ready'; projects: Project[] }
+
+function projectDate(project: Project) {
+  return <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleString('de-DE')}</time>
+}
+
+export default function Projects({ projectId }: { projectId: string | null }) {
+  const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const pending = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function readProjects() {
+      try {
+        const route = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : '/api/projects'
+        const response = await fetch(route, { signal: controller.signal, cache: 'no-store' })
+        if (response.status === 404 && projectId) {
+          if (!controller.signal.aborted) setLoad({ kind: 'missing' })
+          return
+        }
+        if (!response.ok) throw new Error('Project request failed')
+        const result = await response.json() as Project | Project[]
+        if (!controller.signal.aborted) {
+          setLoad({ kind: 'ready', projects: Array.isArray(result) ? result : [result] })
+        }
+      } catch {
+        if (!controller.signal.aborted) setLoad({ kind: 'error' })
+      }
+    }
+
+    void readProjects()
+    return () => controller.abort()
+  }, [projectId, attempt])
+
+  useEffect(() => () => pending.current?.abort(), [])
+
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending.current) return
+    const trimmed = name.trim()
+    if (!trimmed) {
+      setSaveError('Gib einen Projektnamen ein.')
+      return
+    }
+
+    const controller = new AbortController()
+    pending.current = controller
+    setSaving(true)
+    setSaveError('')
+    try {
+      const response = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: trimmed }),
+        signal: controller.signal,
+      })
+      if (!response.ok) throw new Error('Project creation failed')
+      const project = await response.json() as Project
+      if (!controller.signal.aborted) window.location.hash = `/projekte/${project.id}`
+    } catch {
+      if (!controller.signal.aborted) setSaveError('Das Ergebnis konnte nicht bestätigt werden. Prüfe die Projektliste, bevor du es erneut versuchst.')
+    } finally {
+      pending.current = null
+      if (!controller.signal.aborted) setSaving(false)
+    }
+  }
+
+  return (
+    <div className="project-view">
+      {projectId ? <a className="action" href="#/projekte">← Alle Projekte</a> : (
+        <section className="panel" aria-labelledby="create-heading">
+          <h2 id="create-heading">Neues Projekt</h2>
+          <form className="project-form" onSubmit={createProject}>
+            <label htmlFor="project-name">Projektname</label>
+            <input id="project-name" name="name" required maxLength={100}
+              value={name} onChange={(event) => setName(event.target.value)} />
+            <button type="submit" className="action" disabled={saving}>
+              {saving ? 'Wird angelegt …' : 'Projekt anlegen'}
+            </button>
+            {saveError && <p role="alert">{saveError}</p>}
+          </form>
+        </section>
+      )}
+      <section className="panel" aria-labelledby="project-list-heading">
+        <h2 id="project-list-heading">{projectId ? 'Projektdetails' : 'Alle Projekte'}</h2>
+        {load.kind === 'loading' && <p role="status">Projektdaten werden geladen …</p>}
+        {load.kind === 'missing' && <p role="status">Dieses Projekt wurde nicht gefunden.</p>}
+        {load.kind === 'error' && (
+          <>
+            <p role="alert">Projektdaten konnten nicht geladen werden.</p>
+            <button className="action" onClick={() => {
+              setLoad({ kind: 'loading' })
+              setAttempt((previous) => previous + 1)
+            }}>Erneut versuchen</button>
+          </>
+        )}
+        {load.kind === 'ready' && (
+          projectId ? load.projects.map(project => (
+            <div key={project.id} className="project-detail">
+              <h3>{project.name}</h3>
+              <p>Angelegt am {projectDate(project)}</p>
+            </div>
+          )) : load.projects.length === 0 ? <p>Es gibt noch keine Projekte.</p> : (
+            <ul className="project-list">
+              {load.projects.map(project => (
+                <li key={project.id}>
+                  <a href={`#/projekte/${project.id}`}>
+                    <strong>{project.name}</strong>
+                    {projectDate(project)}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )
+        )}
+      </section>
+    </div>
+  )
+}
