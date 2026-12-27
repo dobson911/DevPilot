@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
@@ -34,12 +34,39 @@ function headExists() {
   return Boolean(git(['rev-parse', '--verify', 'HEAD'], [0, 128]).trim())
 }
 
-function commitSelected(paths, message) {
+function diffFor(change) {
+  const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary']
+  if (change.status === '??') return git([...diff, '--no-index', '--', '/dev/null', './' + change.path], [0, 1])
+  return headExists() ? git([...diff, 'HEAD', '--', change.path]) : git([...diff, '--cached', '--', change.path])
+}
+
+function fingerprint(change, text) {
+  return createHash('sha256').update(change.status).update('\0').update(text).digest('hex')
+}
+
+function snapshot() {
+  const files = changes()
+  if (files.length > 100) throw new Error('Zu viele Änderungen für einen Laufbericht.')
+  let bytes = 0
+  const entries = files.map(change => {
+    const text = diffFor(change)
+    bytes += Buffer.byteLength(text)
+    if (bytes > 512 * 1024) throw new Error('Die Änderungen sind für einen Laufbericht zu groß.')
+    return { ...change, text, fingerprint: fingerprint(change, text) }
+  })
+  return { head: git(['rev-parse', '--verify', 'HEAD'], [0, 128]).trim(), entries }
+}
+
+function commitSelected(paths, message, expected) {
   const pending = new Map(changes().map(change => [change.path, change.status]))
   if (!paths.length || paths.length > 100 || !paths.every(path => validPath(path) && pending.has(path))) {
     throw new Error('Wähle vorhandene Änderungen aus.')
   }
   if (typeof message !== 'string' || !message.trim() || message.length > 300) throw new Error('Gib eine Commit-Nachricht ein.')
+  if (expected && !paths.every(path => {
+    const change = { path, status: pending.get(path) }
+    return Object.hasOwn(expected, path) && expected[path] === fingerprint(change, diffFor(change))
+  })) throw new Error('Der Arbeitsstand wurde seit dem Agentenlauf geändert.')
   const newPaths = paths.filter(path => pending.get(path) === '??')
   const index = join('.git', 'index')
   const backup = newPaths.length && existsSync(index) ? readFileSync(index) : undefined
@@ -72,7 +99,8 @@ function operate(input) {
   }
   if (!initialized) throw new Error('Git ist für dieses Projekt noch nicht eingerichtet.')
 
-  if (input.operation === 'commit') return commitSelected(input.paths, input.message)
+  if (input.operation === 'snapshot') return snapshot()
+  if (input.operation === 'commit') return commitSelected(input.paths, input.message, input.expected)
   const { path } = input
   if (!validPath(path)) throw new Error('Ungültiger Projektpfad.')
   const change = changes().find(candidate => candidate.path === path)

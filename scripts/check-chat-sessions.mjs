@@ -24,6 +24,7 @@ db.exec(`
 db.close()
 
 const prompts = []
+let snapshot = { head: 'head', entries: [{ path: 'existing.txt', text: 'before', fingerprint: 'old' }] }
 const agent = {
   id: 'fixture',
   async run({ prompt, signal, onReply }) {
@@ -32,12 +33,18 @@ const agent = {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
       return
     }
+    if (prompt === 'Beta-only prompt') {
+      snapshot = { head: 'head', entries: [
+        { path: 'existing.txt', text: 'after', fingerprint: 'changed' },
+        { path: 'new.txt', text: 'new', fingerprint: 'fresh' },
+      ] }
+    }
     onReply('Fixture reply')
   },
 }
 function open() {
   const app = Fastify()
-  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent])
+  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, undefined, async () => snapshot)
   return app
 }
 
@@ -81,7 +88,13 @@ try {
   await request('POST', '/api/projects/beta/runs', 404, { conversationId: separate.id, agentId: 'fixture', prompt: 'Foreign' })
 
   await start(separate.id, 'Beta-only prompt')
-  await waitForStatus('completed')
+  const firstRun = await waitForStatus('completed')
+  const review = (await request('GET', runs + '/' + firstRun.id + '/review', 200)).review
+  assert.deepEqual(review, [
+    { path: 'existing.txt', previouslyChanged: true, before: 'before', after: 'after', fingerprint: 'changed' },
+    { path: 'new.txt', previouslyChanged: false, after: 'new', fingerprint: 'fresh' },
+  ])
+  await request('GET', '/api/projects/beta/runs/' + firstRun.id + '/review', 404)
   await start('legacy', 'Follow-up in legacy session')
   await waitForStatus('completed')
   assert.equal(prompts[0], 'Beta-only prompt')

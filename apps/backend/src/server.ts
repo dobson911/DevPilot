@@ -13,7 +13,7 @@ import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
-import { registerProjectGit } from './project-git.js'
+import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
 const app = Fastify({
   logger: true
@@ -90,9 +90,12 @@ if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
     { kind: 'claude', network: agentNetwork })))
 }
 const acquireProject = createProjectLocks()
-registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
-  agents, access.authorized, acquireProject)
 const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity) : undefined
+registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+  agents, access.authorized, acquireProject, terminalRuntime ? async id => {
+    const snapshot = await executeProjectGit(terminalRuntime, id, { operation: 'snapshot' })
+    return snapshot.result as GitSnapshot | undefined
+  } : undefined)
 registerProjectTerminal(app, {
   runtime: terminalRuntime, authorized: access.authorized, acquireProject,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),

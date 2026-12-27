@@ -1,0 +1,89 @@
+import { useEffect, useState } from 'react'
+
+type Change = { path: string; previouslyChanged: boolean; before?: string; after?: string; fingerprint?: string }
+
+export default function RunReview({ projectId, runId }: { projectId: string; runId: string }) {
+  const [review, setReview] = useState<Change[] | null>()
+  const [selected, setSelected] = useState<string[]>([])
+  const [message, setMessage] = useState('')
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function load() {
+      try {
+        const response = await fetch(`/api/projects/${projectId}/runs/${runId}/review`, {
+          signal: controller.signal, cache: 'no-store',
+        })
+        if (!response.ok) throw new Error()
+        const result = await response.json() as { review: Change[] | null }
+        if (!controller.signal.aborted) setReview(result.review)
+      } catch {
+        if (!controller.signal.aborted) setError('Änderungsbericht konnte nicht geladen werden.')
+      }
+    }
+
+    void load()
+    return () => controller.abort()
+  }, [projectId, runId])
+
+  async function commit() {
+    setBusy(true)
+    setError('')
+    try {
+      const expected = Object.fromEntries((review ?? []).filter(change => selected.includes(change.path))
+        .map(change => [change.path, change.fingerprint]))
+      const response = await fetch(`/api/projects/${projectId}/git`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation: 'commit', paths: selected, expected, message }),
+      })
+      const result = await response.json() as { commit?: string; message?: string }
+      if (!response.ok || !result.commit) throw new Error(result.message ?? 'Commit fehlgeschlagen.')
+      setNotice(`Commit ${result.commit.slice(0, 7)} erstellt.`)
+      setSelected([])
+      setMessage('')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Commit fehlgeschlagen.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section aria-label="Änderungen aus dem Lauf" className="project-form">
+      <h3>Änderungen aus dem Lauf</h3>
+      {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {review === null && <p>Für diesen Lauf ist kein Git-Bericht verfügbar.</p>}
+      {review?.length === 0 && <p>Der Lauf hat keine Änderungen am Git-Arbeitsstand hinterlassen.</p>}
+      {review?.map(change => (
+        <div key={change.path}>
+          {!change.previouslyChanged && change.fingerprint && !notice && <label>
+            <input type="checkbox" checked={selected.includes(change.path)} disabled={busy}
+              onChange={event => {
+                const checked = event.target.checked
+                setSelected(previous => checked ? [...previous, change.path] : previous.filter(path => path !== change.path))
+              }} /> Für Commit auswählen
+          </label>}
+          <details>
+            <summary>{change.path}{change.previouslyChanged ? ' · bereits vorher geändert' : ''}</summary>
+            {change.before && <><h4>Vor dem Lauf</h4><pre className="text-preview">{change.before}</pre></>}
+            <h4>Nach dem Lauf</h4>
+            {change.after ? <pre className="text-preview">{change.after}</pre> : <p>Keine verbleibende Änderung.</p>}
+          </details>
+        </div>
+      ))}
+      {selected.length > 0 && <form className="project-form" onSubmit={event => {
+        event.preventDefault()
+        if (!busy && message.trim()) void commit()
+      }}>
+        <label htmlFor="run-commit-message">Commit-Nachricht</label>
+        <input id="run-commit-message" value={message} maxLength={300} onChange={event => setMessage(event.target.value)} />
+        <button className="action" disabled={busy || !message.trim()}>Auswahl committen</button>
+      </form>}
+    </section>
+  )
+}

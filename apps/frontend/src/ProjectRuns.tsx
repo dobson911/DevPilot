@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runStatusLabels } from './runStatusLabels'
+import RunReview from './RunReview'
 import ProjectChatHistory, { type ChatSession } from './ProjectChatHistory'
 
 type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string }
@@ -205,6 +206,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId 
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
           <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
+          {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} runId={run.id} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

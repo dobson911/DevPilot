@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
+import type { GitSnapshot } from './project-git.js'
 import type { AcquireProject } from './project-locks.js'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -22,6 +23,7 @@ export function registerRunEvents(
   app: FastifyInstance, directory: string, projectExists: (id: string) => boolean, agents: AgentAdapter[] = [],
   authorized: (request: FastifyRequest) => boolean = () => true,
   acquireProject: AcquireProject = () => () => {},
+  gitSnapshot?: (projectId: string) => Promise<GitSnapshot | undefined>,
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -56,6 +58,10 @@ export function registerRunEvents(
       text TEXT NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS conversation_messages_thread ON conversation_messages(conversation_id, id DESC);
+    CREATE TABLE IF NOT EXISTS run_reviews (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      review TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS run_events (
       run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
       sequence INTEGER NOT NULL,
@@ -97,6 +103,8 @@ export function registerRunEvents(
     FROM run_events e JOIN runs r ON r.id = e.run_id WHERE e.run_id = ? AND e.sequence > ? ORDER BY e.sequence
   `)
   const changeStatus = db.prepare('UPDATE runs SET status = ? WHERE id = ?')
+  const storeReview = db.prepare('INSERT INTO run_reviews VALUES (?, ?)')
+  const readReview = db.prepare('SELECT review FROM run_reviews WHERE run_id = ?')
   const insertChat = db.prepare('INSERT INTO conversations (id, project_id, title, updated_at) VALUES (?, ?, ?, ?)')
   const touchChat = db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?')
   const insertLink = db.prepare('INSERT INTO conversation_runs VALUES (?, ?)')
@@ -152,6 +160,15 @@ export function registerRunEvents(
     const run = projectExists(id) ? runById.get(runId, id) : undefined
     if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
     return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId) } }
+  })
+
+  app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/review', async (request, reply) => {
+    const { id, runId } = request.params
+    if (!projectExists(id) || !runById.get(runId, id)) {
+      return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
+    }
+    const saved = readReview.get(runId)
+    return { review: saved ? JSON.parse(String(saved.review)) : null }
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {
@@ -277,9 +294,15 @@ export function registerRunEvents(
     }
     const controller = new AbortController()
 
+    const capture = async () => {
+      try { return await gitSnapshot?.(id) } catch { return undefined }
+    }
+
     const execute = async () => {
+      const before = await capture()
       let status = 'completed'
       try {
+        controller.signal.throwIfAborted()
         await agent.run({
           projectId: id, prompt: agentPrompt, signal: controller.signal,
           onReply: message => {
@@ -291,6 +314,20 @@ export function registerRunEvents(
         })
       } catch {
         status = 'failed'
+      }
+      const after = before ? await capture() : undefined
+      if (before && after && before.head === after.head) {
+        const previous = new Map(before.entries.map(entry => [entry.path, entry]))
+        const updated = new Map(after.entries.map(entry => [entry.path, entry]))
+        const paths = new Set([...previous.keys(), ...updated.keys()])
+        const review = [...paths].flatMap(path => {
+          const old = previous.get(path)
+          const next = updated.get(path)
+          if (old?.fingerprint === next?.fingerprint) return []
+          return [{ path, previouslyChanged: Boolean(old), before: old?.text, after: next?.text,
+            fingerprint: next?.fingerprint }]
+        })
+        storeReview.run(run.id, JSON.stringify(review))
       }
       if (controller.signal.aborted) status = 'cancelled'
       publish(run, 'status', status)
