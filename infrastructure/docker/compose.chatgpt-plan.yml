@@ -1,0 +1,12 @@
+services:
+  backend:
+    environment:
+      DEVPILOT_CHATGPT_PLAN: '1'
+  model-gateway:
+    environment:
+      DEVPILOT_CHATGPT_PLAN_MODEL: "${DEVPILOT_CHATGPT_PLAN_MODEL:?Select a model available with the ChatGPT plan}"
+    volumes:
+      - type: bind
+        source: "${DEVPILOT_CREDENTIAL_DIR:?Set the absolute credential directory}"
+        target: /credential-data
+        read_only: false

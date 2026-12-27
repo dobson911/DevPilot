@@ -1,10 +1,73 @@
 # DevPilot auf Raspberry Pi OS ARM64
 
+
+## Raspberry Pi vorbereiten
+
+Diese Schritte gehen von einer laufenden Raspberry-Pi-OS-Lite-Installation mit SSH, Git, Docker und Tailscale aus. Prüfe die vorhandene Einrichtung vor der ersten DevPilot-Installation.
+
+### 1. Vom Windows-PC per SSH anmelden
+
+In **Windows PowerShell** im verbundenen Tailnet ausführen. PI_BENUTZER durch den vorhandenen Linux-Benutzer auf dem Pi ersetzen.
+
+```powershell
+Test-NetConnection 100.66.201.99 -Port 22
+ssh PI_BENUTZER@100.66.201.99
+```
+
+Bei einem anderen Pi seine Tailscale-IP einsetzen. Wenn SSH erreichbar ist, aber die Anmeldung abgelehnt wird, den Benutzernamen und den eingerichteten SSH-Schlüssel prüfen.
+
+### 2. System und vorhandene Dienste prüfen
+
+In der SSH-Sitzung **auf dem Raspberry Pi** ausführen.
+
+```bash
+cat /etc/os-release
+uname -m
+dpkg --print-architecture
+free -h
+df -h "$HOME" /var/lib/docker
+git --version
+curl --version
+openssl version
+docker compose version
+docker info --format '{{.DockerRootDir}}'
+systemctl is-active tailscaled
+tailscale ip -4
+```
+
+Für die ARM64-Images sollten aarch64 und arm64 angezeigt werden. Prüfe den freien Platz auch am Docker-Datenpfad aus docker info, insbesondere vor den Runtime-Builds. Der Docker-Datenpfad kann sich beim Wechsel auf Rootless Docker ändern.
+
+### 3. Tailscale-Hostname und HTTPS vorbereiten
+
+Auf dem **Raspberry Pi** den vollständigen DNS-Namen des Geräts und vorhandene Serve-Zuordnungen prüfen.
+
+```bash
+tailscale status --self
+tailscale status --json | sed -n '/"Self": {/,/"Peer": {/s/^[[:space:]]*"DNSName": "\(.*\)\.",$/\1/p' | head -n 1
+tailscale serve status
+```
+
+Verwende den vollständigen Namen mit der Endung .ts.net für DEVPILOT_PUBLIC_ORIGIN. Die Vorschau verwendet denselben Hostnamen auf HTTPS-Port 8443. Falls Tailscale beim ersten Serve-Aufruf einen Freigabelink zeigt, öffne ihn und aktiviere HTTPS für das Tailnet. Verbinde das Motorola mit demselben Tailnet. Bei eigenen Zugriffsregeln müssen die berechtigten Geräte den Pi auf TCP 443 und 8443 erreichen können. DevPilot wird über Tailscale Serve innerhalb des Tailnets bereitgestellt. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+
+### 4. Startvariante wählen
+
+- Für Oberfläche, Anmeldung und öffentlichen Repository-Import folgt **Basisbetrieb**.
+- Wenn der Pi von Anfang an KI-Aufträge ausführen soll, zuerst die Variablen aus **Basisbetrieb** setzen, dann **Rootless Docker für den ersten Agentenlauf vorbereiten** und **Kombinierter Start mit Schlüsselverwaltung und GitHub** verwenden. Danach die beiden Tailscale-Serve-Zuordnungen aus **Basisbetrieb** einrichten.
+
+Nach dem Start auf dem **Raspberry Pi** prüfen.
+
+```bash
+tailscale serve status
+curl -fsS http://127.0.0.1:7180/api/health
+```
+
+Auf dem **Motorola** die HTTPS-Adresse aus tailscale serve status öffnen und mit dem DevPilot-Adminpasswort anmelden.
+
 ## Basisbetrieb
 
 Auf dem Raspberry Pi im DevPilot-Checkout ausführen. Docker und Tailscale werden als bestehende Dienste genutzt. Den tatsächlichen MagicDNS-Namen einsetzen und vor Änderungen `tailscale serve status` prüfen.
 
-Das Datenverzeichnis und die Passwortdatei außerhalb des Checkouts anlegen. Die Passwortdatei enthält ein eigenes Passwort mit mindestens 16 Zeichen und soll nur dem Benutzer des Dienstes lesbar sein.
+Das Datenverzeichnis und die Passwortdatei außerhalb des Checkouts anlegen. Setze zuerst die unten gezeigten Variablen. Falls die Datei fehlt, nutze den Passwortblock unter **Kombinierter Start mit Schlüsselverwaltung und GitHub**, bevor du Compose startest. Die Passwortdatei enthält ein eigenes Passwort mit mindestens 16 Zeichen und soll nur dem Benutzer des Dienstes lesbar sein.
 
 ```sh
 export DEVPILOT_DATA_DIR="$HOME/.local/share/devpilot"
@@ -89,3 +152,139 @@ Für einen Pull Request einen Session-Worktree anlegen, Änderungen committen un
 Die dynamische Vorschau startet einen einzelnen Projektdienst für bis zu 15 Minuten. Der Dienst lauscht innerhalb des Containers auf Loopback. Verwende relative Links und konfiguriere bei Frameworks mit absoluten Asset- oder HMR-URLs den Vorschaupfad `/p/<workspace-id>/`.
 
 Für eine interne Testversion die Build-Schnellaktion mit einem sauberen Git-Arbeitsstand erfolgreich ausführen. Die Veröffentlichung baut den gewählten Commit in einem getrennten Worktree. Das Ergebnis muss in `dist/` liegen und eine `index.html` enthalten. Die aktive Version bleibt bei einem Build-Fehler erhalten. Der Versionswechsel kann über **Interne Testversion** zurückgenommen werden.
+
+## Kombinierter Start mit Schlüsselverwaltung und GitHub
+
+Die Befehle auf dem **Raspberry Pi** im Checkout unter Bash ausführen. Zuerst die Variablen aus **Basisbetrieb** setzen. Für Agenten müssen Docker CLI und Compose auf den Rootless-Daemon zeigen. Beim Wechsel aus dem Basisbetrieb die Hinweise zum Datenverzeichnis unter **Optionaler Codex-Betrieb** beachten.
+
+Falls die Adminpasswortdatei noch fehlt, ein Passwort mit mindestens 16 Zeichen verdeckt eingeben. Vorhandene Dateien bleiben durch noclobber erhalten.
+
+```bash
+install -d -m 700 "$(dirname "$DEVPILOT_ADMIN_PASSWORD_FILE")" "$DEVPILOT_DATA_DIR"
+if [ ! -e "$DEVPILOT_ADMIN_PASSWORD_FILE" ]; then
+  (
+    umask 077
+    set -o noclobber
+    read -r -s -p 'DevPilot-Adminpasswort: ' devpilot_password
+    printf '\n'
+    [ "${#devpilot_password}" -ge 16 ] &&
+      printf '%s\n' "$devpilot_password" > "$DEVPILOT_ADMIN_PASSWORD_FILE"
+  )
+fi
+```
+
+Für die Verwaltung der KI-Schlüssel in der App einmalig den privaten Datenspeicher einrichten.
+
+```bash
+export DEVPILOT_ROOTLESS_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+export DEVPILOT_CREDENTIAL_DIR="$HOME/.local/share/devpilot-credentials"
+export DEVPILOT_CREDENTIAL_KEY_FILE="$HOME/.config/devpilot/credential-key"
+docker info --format '{{json .SecurityOptions}}'
+install -d -m 700 "$HOME/.config/devpilot" "$DEVPILOT_CREDENTIAL_DIR"
+if [ ! -e "$DEVPILOT_CREDENTIAL_KEY_FILE" ]; then
+  (umask 077; set -o noclobber; openssl rand -base64 32 > "$DEVPILOT_CREDENTIAL_KEY_FILE")
+fi
+
+docker build -f infrastructure/docker/project-runtime.Dockerfile -t devpilot-project:local infrastructure/docker
+docker build -f infrastructure/docker/codex-runtime.Dockerfile -t devpilot-codex:local infrastructure/docker
+devpilot_compose=(-f infrastructure/docker/compose.yml -f infrastructure/docker/compose.codex.yml)
+```
+
+Für Claude Code zusätzlich ausführen.
+
+```bash
+docker build -f infrastructure/docker/claude-runtime.Dockerfile -t devpilot-claude:local infrastructure/docker
+devpilot_compose+=(-f infrastructure/docker/compose.claude.yml)
+```
+
+Für den privaten Import oder Push ein Fine-grained Token mit den oben genannten Rechten erstellen. Den Repository-Platzhalter ersetzen und das Token verdeckt eingeben.
+
+```bash
+export DEVPILOT_GITHUB_REPOSITORIES="owner/repo"
+export DEVPILOT_GITHUB_TOKEN_FILE="$HOME/.config/devpilot/github-token"
+if [ ! -e "$DEVPILOT_GITHUB_TOKEN_FILE" ]; then
+  (
+    umask 077
+    set -o noclobber
+    read -r -s -p 'GitHub-Token: ' devpilot_token
+    printf '\n'
+    [ -n "$devpilot_token" ] &&
+      printf '%s\n' "$devpilot_token" > "$DEVPILOT_GITHUB_TOKEN_FILE"
+  )
+fi
+devpilot_compose+=(-f infrastructure/docker/compose.github.yml)
+```
+
+In derselben Bash-Sitzung den kombinierten Stack starten und prüfen.
+
+```bash
+devpilot_compose+=(-f infrastructure/docker/compose.credentials.yml)
+docker compose "${devpilot_compose[@]}" config --quiet
+docker compose "${devpilot_compose[@]}" up -d --build --wait
+docker compose "${devpilot_compose[@]}" ps
+curl -fsS http://127.0.0.1:7180/api/health
+```
+
+Auf dem **Smartphone** die DevPilot-HTTPS-Adresse öffnen. Unter **Einstellungen → KI-Anbieter** den API-Schlüssel speichern. Ein kleines Repository importieren, eine Session anlegen und einen ersten Auftrag starten. Für den GitHub-Schreibtest einen Worktree in einem dafür vorgesehenen Test-Repository verwenden.
+
+### Rootless Docker für den ersten Agentenlauf vorbereiten
+
+Auf dem **Raspberry Pi** als Benutzer ausführen, der DevPilot betreiben soll. Prüfe zuerst, ob der Rootless-Kontext und die nötigen Hilfsprogramme bereits vorhanden sind.
+
+```bash
+docker context ls
+command -v dockerd-rootless-setuptool.sh newuidmap newgidmap
+grep -F "$(id -un):" /etc/subuid /etc/subgid
+```
+
+Docker benötigt mindestens 65.536 untergeordnete UIDs und GIDs für diesen Benutzer. Auf Debian liefert das Paket uidmap die beiden Mapping-Programme. Wenn das Installationswerkzeug oder die Zuordnungen fehlen, beschreibt die [Docker-Anleitung für Rootless Docker](https://docs.docker.com/engine/security/rootless/) die Voraussetzungen für deine Docker-Installation.
+
+Nur wenn Rootless Docker noch fehlt, als normaler Benutzer ausführen. Die Variante mit --force lässt einen vorhandenen systemweiten Docker-Dienst weiterlaufen.
+
+```bash
+dockerd-rootless-setuptool.sh install --force
+```
+
+Anschließend auf dem **Raspberry Pi** für die gesamte Startsequenz den Rootless-Kontext auswählen. Der Socket muss zum gewählten Kontext gehören und die Ausgabe von docker info muss rootless enthalten.
+
+```bash
+unset DOCKER_HOST
+export DOCKER_CONTEXT=rootless
+docker context inspect rootless --format '{{.Endpoints.docker.Host}}'
+docker info --format '{{json .SecurityOptions}}'
+```
+
+Wenn zuvor bereits der DevPilot-Basisbetrieb auf dem systemweiten Docker-Daemon läuft, vor dem Wechsel den alten Stack mit dessen bisheriger Compose-Konfiguration und den bisherigen Variablen stoppen. Beide Stacks verwenden dieselben Ports 7180 und 7181. Für den ersten Rootless-Start ein separates Datenverzeichnis festlegen. Anschließend den Abschnitt **Kombinierter Start mit Schlüsselverwaltung und GitHub** verwenden.
+
+## Codex mit einem ChatGPT-Abo
+
+Für ein berechtigtes ChatGPT-Abo kannst du den Codex-Gateway optional auf **Sign in with ChatGPT** umstellen. Die einmalige Verbindung erfolgt in einem Windows-Browser über einen SSH-Tunnel zum Pi. Danach startest du Codex-Aufträge wie gewohnt in DevPilot auf dem Motorola. Der Codex-Gateway verwendet in diesem Modus ausschließlich die Abo-Verbindung. Claude verwendet weiterhin seine eigene Anmeldung per API-Schlüssel.
+
+1. Auf dem **Pi** zunächst Rootless Docker und den verschlüsselten Schlüsselspeicher aus **Kombinierter Start mit Schlüsselverwaltung und GitHub** vorbereiten. Für den Anmeldebefehl auf dem Pi werden Node.js 24 oder neuer und npm 10 oder neuer benötigt.
+2. Unter **Windows PowerShell** eine SSH-Sitzung mit lokalem Tunnel öffnen. Den Linux-Benutzer des Pi einsetzen.
+
+```powershell
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 PI_BENUTZER@100.66.201.99
+```
+
+3. In dieser SSH-Sitzung **auf dem Raspberry Pi** in den DevPilot-Checkout wechseln. Die Pfade müssen dieselben sein wie beim späteren Compose-Start. Falls der Gateway bereits im Abo-Modus läuft, ihn während einer erneuten Anmeldung mit seiner bisherigen Compose-Konfiguration stoppen, damit nur ein Prozess den erneuerbaren Zugang verwaltet.
+
+```bash
+export DEVPILOT_CREDENTIAL_DIR="$HOME/.local/share/devpilot-credentials"
+export DEVPILOT_CREDENTIAL_KEY_FILE="$HOME/.config/devpilot/credential-key"
+npm ci
+npm run build --workspace @devpilot/backend
+node apps/backend/dist/chatgpt-plan.js
+```
+
+4. Die ausgegebene Autorisierungs-URL im **Windows-Browser** öffnen und DevPilot die Abo-Nutzung erlauben. Die Bestätigung im Browser abwarten. Die Zugangsdaten speichert DevPilot verschlüsselt auf dem Pi.
+5. Beim kombinierten Compose-Start **auf dem Pi** nach dem Hinzufügen von compose.credentials.yml und vor den Compose-Startbefehlen die folgenden Zeilen ergänzen. Das Modell muss für das verbundene Konto verfügbar sein. Der Beispielwert kann bei Bedarf durch ein anderes unterstütztes Modell ersetzt werden.
+
+```bash
+export DEVPILOT_CHATGPT_PLAN_MODEL="gpt-6.2-sol"
+devpilot_compose+=(-f infrastructure/docker/compose.chatgpt-plan.yml)
+```
+
+6. Am **Motorola** DevPilot öffnen und unter **Einstellungen → KI-Anbieter** den Status der ChatGPT-Verbindung prüfen. In einem Testprojekt einen kurzen Codex-Auftrag starten und auf den erfolgreichen Endstatus warten. Die Abo-Nutzung findest du in den [ChatGPT-Nutzungseinstellungen](https://chatgpt.com/settings/usage).
+
+Die Berechtigung lässt sich in den ChatGPT-Einstellungen widerrufen. Wenn das Abo-Limit erreicht ist, schlägt der Auftrag fehl. Für eine neue Anmeldung den SSH-Tunnel erneut öffnen und den Anmeldebefehl wiederholen. [OpenAI-Anleitung zur Abo-Nutzung](https://developers.openai.com/siwc/token-sharing-open-source)

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 export const providers = ['openai', 'anthropic'] as const
 export type Provider = typeof providers[number]
+type Credential = Provider | 'chatgpt-plan' | 'chatgpt-host'
 
 export function openCredentialVault(directory: string, keyFile: string, readOnly = false) {
   const encoded = readFileSync(keyFile, 'utf8').trim()
@@ -28,10 +29,10 @@ export function openCredentialVault(directory: string, keyFile: string, readOnly
   }
 
   return {
-    configured(provider: Provider) {
+    configured(provider: Credential) {
       return Boolean(db.prepare('SELECT 1 FROM credentials WHERE provider = ?').get(provider))
     },
-    get(provider: Provider) {
+    get(provider: Credential) {
       const row = db.prepare('SELECT iv, tag, ciphertext FROM credentials WHERE provider = ?').get(provider)
       if (!row) return undefined
       const decrypt = createDecipheriv('aes-256-gcm', key, row.iv as Uint8Array)
@@ -39,7 +40,7 @@ export function openCredentialVault(directory: string, keyFile: string, readOnly
       decrypt.setAuthTag(row.tag as Uint8Array)
       return Buffer.concat([decrypt.update(row.ciphertext as Uint8Array), decrypt.final()]).toString('utf8')
     },
-    set(provider: Provider, secret: string) {
+    set(provider: Credential, secret: string) {
       const iv = randomBytes(12)
       const encrypt = createCipheriv('aes-256-gcm', key, iv)
       encrypt.setAAD(Buffer.from(provider))
@@ -49,7 +50,7 @@ export function openCredentialVault(directory: string, keyFile: string, readOnly
         ON CONFLICT(provider) DO UPDATE SET iv = excluded.iv, tag = excluded.tag, ciphertext = excluded.ciphertext
       `).run(provider, iv, encrypt.getAuthTag(), ciphertext)
     },
-    remove(provider: Provider) {
+    remove(provider: Credential) {
       db.prepare('DELETE FROM credentials WHERE provider = ?').run(provider)
     },
     close: () => db.close(),

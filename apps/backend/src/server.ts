@@ -47,6 +47,7 @@ const vault = credentialDirectory && credentialKey ? openCredentialVault(credent
 if (vault) app.addHook('onClose', async () => vault.close())
 const credentials = () => ({
   managed: Boolean(vault),
+  chatgptPlan: process.env.DEVPILOT_CHATGPT_PLAN === '1' ? { connected: vault?.configured('chatgpt-plan') ?? false } : undefined,
   providers: providers.map(id => ({ id, configured: vault?.configured(id) ?? false })),
 })
 app.get('/api/credentials', async () => credentials())

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 
 type Provider = { id: 'openai' | 'anthropic'; configured: boolean }
-type Settings = { managed: boolean; providers: Provider[] }
+type Settings = { managed: boolean; providers: Provider[]; chatgptPlan?: { connected: boolean } }
 
 export default function ProviderSettings() {
   const [settings, setSettings] = useState<Settings>()
@@ -70,6 +70,11 @@ export default function ProviderSettings() {
       <h2 id="providers-heading">KI-Anbieter</h2>
       {!settings && !error && <p role="status">Einstellungen werden geladen …</p>}
       {settings && !settings.managed && <p>Der verschlüsselte Schlüsselspeicher ist noch nicht eingerichtet.</p>}
+      {settings?.chatgptPlan && (
+        <p>Codex verwendet das ChatGPT-Abo. {settings.chatgptPlan.connected
+          ? 'ChatGPT-Konto verbunden.'
+          : 'Verbinde das ChatGPT-Konto über die Einrichtung auf dem Raspberry Pi.'}</p>
+      )}
       {settings?.managed && (
         <>
           <ul>
