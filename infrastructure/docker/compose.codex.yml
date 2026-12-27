@@ -1,0 +1,46 @@
+services:
+  backend:
+    build:
+      target: backend-docker
+    user: "0:0"
+    environment:
+      DEVPILOT_DATA_DIR: "${DEVPILOT_DATA_DIR:?Set the absolute data directory}"
+      DEVPILOT_AGENT_NETWORK: "${DEVPILOT_AGENT_NETWORK:-devpilot-agent-internal}"
+      DEVPILOT_PROJECT_UID: "1000"
+      DEVPILOT_PROJECT_GID: "1000"
+    volumes:
+      - type: bind
+        source: "${DEVPILOT_DATA_DIR:?Set the absolute data directory}"
+        target: "${DEVPILOT_DATA_DIR:?Set the absolute data directory}"
+      - type: bind
+        source: "${DEVPILOT_ROOTLESS_SOCKET:?Set the rootless Docker socket}"
+        target: /var/run/docker.sock
+    cap_add: [CHOWN, DAC_OVERRIDE]
+  model-gateway:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/app.Dockerfile
+      target: backend
+    command: ["node", "apps/backend/dist/model-gateway.js"]
+    user: "0:0"
+    restart: unless-stopped
+    environment:
+      DEVPILOT_GATEWAY_HOST: 0.0.0.0
+      DEVPILOT_OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+    secrets: [openai_api_key]
+    networks:
+      agent:
+        aliases: [devpilot-model-gateway]
+      egress: {}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+networks:
+  agent:
+    name: "${DEVPILOT_AGENT_NETWORK:-devpilot-agent-internal}"
+    internal: true
+  egress: {}
+
+secrets:
+  openai_api_key:
+    file: "${DEVPILOT_OPENAI_API_KEY_FILE:?Set the absolute key file path}"

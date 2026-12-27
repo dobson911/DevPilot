@@ -33,6 +33,11 @@ jobs:
             echo "DEVPILOT_PUBLIC_ORIGIN=https://devpilot.example.test"
             echo "DEVPILOT_PREVIEW_ORIGIN=https://devpilot.example.test:8443"
           } >> "$GITHUB_ENV"
+      - name: Validate optional Codex Compose configuration
+        env:
+          DEVPILOT_ROOTLESS_SOCKET: /var/run/docker.sock
+          DEVPILOT_OPENAI_API_KEY_FILE: /tmp/devpilot-test-key
+        run: docker compose -f infrastructure/docker/compose.yml -f infrastructure/docker/compose.codex.yml config -q
       - run: docker compose -f infrastructure/docker/compose.yml up --build --wait
       - run: |
           set -eu

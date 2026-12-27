@@ -26,3 +26,18 @@ sudo tailscale serve --bg --https=8443 http://127.0.0.1:7181
 Bei belegten Serve-Ports die vorhandene Konfiguration beibehalten und einen verfügbaren Port samt Origin wählen. Für die statische Vorschau muss im Projekt `dist/index.html` oder `public/index.html` liegen. Assets sollten relativ referenziert sein. Anmeldesitzungen enden bei einem Backend-Neustart. Die SQLite-Daten und Projektdateien bleiben im Datenverzeichnis.
 
 Dieser Basisbetrieb enthält noch keinen für Codex provisionierten Docker-Zugang. Agenten benötigen zusätzlich den internen Modell-Gateway und eine dafür konfigurierte Docker-Laufzeit.
+
+## Optionaler Codex-Betrieb
+
+Den folgenden Schritt auf dem Raspberry Pi im DevPilot-Checkout mit einem separaten, als Rootless-Dienst betriebenen Docker-Daemon ausführen. Docker CLI und Compose müssen auf diesen Daemon zeigen. Der Pfad in DEVPILOT_ROOTLESS_SOCKET muss zu demselben Daemon gehören. DevPilot prüft, dass der Agenten-Daemon Rootless-Docker ist. Für diesen Modus ein separates, leeres Datenverzeichnis verwenden, bis die Eigentümer bestehender Arbeitsordner bewusst migriert wurden.
+
+```sh
+export DEVPILOT_ROOTLESS_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+export DEVPILOT_OPENAI_API_KEY_FILE="$HOME/.config/devpilot/openai-api-key"
+docker info --format '{{json .SecurityOptions}}'
+docker build -f infrastructure/docker/project-runtime.Dockerfile -t devpilot-project:local infrastructure/docker
+docker build -f infrastructure/docker/codex-runtime.Dockerfile -t devpilot-codex:local infrastructure/docker
+docker compose -f infrastructure/docker/compose.yml -f infrastructure/docker/compose.codex.yml up -d --build --wait
+```
+
+Der vertrauenswürdige Backend-Dienst steuert den Rootless-Daemon. Projektcontainer erhalten nur ihren Projektordner und ein internes Netz zum Gateway. Der echte OpenAI-Schlüssel wird nur als Datei im Gateway eingebunden.

@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream } from 'node:stream/web'
@@ -61,6 +62,8 @@ export function createModelGateway({ apiKey, request = fetch }: { apiKey: string
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const gateway = createModelGateway({ apiKey: process.env.OPENAI_API_KEY ?? '' })
+  const keyFile = process.env.DEVPILOT_OPENAI_API_KEY_FILE
+  const apiKey = keyFile ? readFileSync(keyFile, 'utf8').trim() : process.env.OPENAI_API_KEY ?? ''
+  const gateway = createModelGateway({ apiKey })
   gateway.listen(8080, process.env.DEVPILOT_GATEWAY_HOST ?? '127.0.0.1')
 }

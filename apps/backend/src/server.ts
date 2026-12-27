@@ -6,7 +6,7 @@ import { registerAccess } from './access.js'
 import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
 import { createCodexAgent } from './codex-agent.js'
-import { createProjectRuntime } from './project-runtime.js'
+import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText } from './project-files.js'
 
@@ -38,12 +38,15 @@ app.get("/api/health", async () => {
 });
 
 const dataDirectory = process.env.DEVPILOT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url))
-const projects = openProjects(dataDirectory)
 const agentNetwork = process.env.DEVPILOT_AGENT_NETWORK
-const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, {
-  uid: Number(process.env.DEVPILOT_PROJECT_UID ?? process.getuid?.() ?? 1000),
-  gid: Number(process.env.DEVPILOT_PROJECT_GID ?? process.getgid?.() ?? 1000),
-}, { kind: 'codex', network: agentNetwork }))] : []
+const projectIdentity = {
+  uid: Number(process.env.DEVPILOT_PROJECT_UID ?? 1000),
+  gid: Number(process.env.DEVPILOT_PROJECT_GID ?? 1000),
+}
+if (agentNetwork) await assertRootlessDocker()
+const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
+const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
+  { kind: 'codex', network: agentNetwork }))] : []
 registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)), agents, access.authorized)
 app.addHook('onClose', async () => projects.close())
 

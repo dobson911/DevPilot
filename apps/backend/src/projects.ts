@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, rmdirSync } from 'node:fs'
+import { chownSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -7,7 +7,7 @@ export type Project = { id: string; name: string; createdAt: string }
 
 export const projectIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
-export function openProjects(dataDirectory: string) {
+export function openProjects(dataDirectory: string, owner?: { uid: number; gid: number }) {
   const projectDirectory = join(dataDirectory, 'projects')
   mkdirSync(projectDirectory, { recursive: true })
   const database = new DatabaseSync(join(dataDirectory, 'devpilot.sqlite'))
@@ -52,6 +52,7 @@ export function openProjects(dataDirectory: string) {
         insert.run(project.id, project.name, project.createdAt)
         mkdirSync(path)
         directoryCreated = true
+        if (owner) chownSync(path, owner.uid, owner.gid)
         database.exec('COMMIT')
         return project
       } catch (error) {

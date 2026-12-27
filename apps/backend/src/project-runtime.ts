@@ -9,6 +9,16 @@ const docker = promisify(execFile)
 type RuntimeProfile = { kind: 'offline' } | { kind: 'codex'; network: string }
 const controlTimeout = 15000
 
+export async function assertRootlessDocker() {
+  const { stdout } = await docker('docker', ['info', '--format', '{{json .SecurityOptions}}'], {
+    timeout: controlTimeout, windowsHide: true,
+  })
+  const options = JSON.parse(stdout) as string[] | null
+  if (!options?.some(option => option.split(',').includes('name=rootless'))) {
+    throw new Error('Der Agentenbetrieb benötigt einen separaten Rootless-Docker-Daemon.')
+  }
+}
+
 type RunOptions = {
   projectId: string
   command: readonly [string, ...string[]]
