@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium } from 'playwright'
+
+const data = await mkdtemp(join(tmpdir(), 'devpilot-browser-'))
+const origin = 'http://127.0.0.1:5173'
+const services = []
+let browser
+
+function service(args, env = process.env) {
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const record = { child, output: '' }
+  const collect = chunk => { record.output = (record.output + chunk).slice(-6000) }
+  child.stdout.on('data', collect)
+  child.stderr.on('data', collect)
+  services.push(record)
+  return child
+}
+
+async function ready(url, child) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (child.exitCode !== null) throw new Error('DevPilot process exited before readiness: ' + url)
+    try { if ((await fetch(url)).ok) return } catch { /* Wait for the process to listen. */ }
+    await delay(100)
+  }
+  throw new Error('DevPilot process not ready: ' + url)
+}
+
+try {
+  const vite = service(['node_modules/vite/bin/vite.js', 'apps/frontend', '--config', 'apps/frontend/vite.config.ts',
+    '--host', '127.0.0.1', '--port', '5173', '--strictPort'])
+  await ready(origin, vite)
+  browser = await chromium.launch()
+  const context = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true })
+  const page = await context.newPage()
+  const status = page.getByRole('region', { name: 'Systemstatus' })
+
+  await page.goto(origin)
+  await status.getByText('Backend nicht erreichbar', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+
+  const backend = service(['apps/backend/dist/server.js'], {
+    ...process.env,
+    DEVPILOT_DATA_DIR: data,
+    DEVPILOT_PREVIEW_ORIGIN: 'http://127.0.0.1:8081',
+  })
+  await ready(origin + '/api/health', backend)
+  await status.getByRole('button', { name: 'Erneut versuchen' }).tap()
+  await status.getByText('Backend erreichbar', { exact: true }).waitFor()
+
+  const navigation = page.getByRole('navigation', { name: 'Hauptnavigation' })
+  await navigation.getByRole('link', { name: 'Einstellungen' }).tap()
+  await page.getByRole('heading', { name: 'KI-Anbieter' }).waitFor()
+  await navigation.getByRole('link', { name: 'Projekte' }).tap()
+  await page.getByLabel('Projektname').fill('Browser-Abnahme')
+  await page.getByRole('button', { name: 'Projekt anlegen' }).tap()
+  await page.getByRole('heading', { name: 'Browser-Abnahme' }).waitFor()
+  const id = page.url().split('/').at(-1)
+  assert.match(id, /^[a-f0-9-]{36}$/)
+  const publicFolder = join(data, 'projects', id, 'public')
+  await mkdir(publicFolder)
+  const index = join(publicFolder, 'index.html')
+  await writeFile(index, '<!doctype html><title>Fixture</title><p>First version</p>')
+  await writeFile(join(publicFolder, 'app.js'), 'document.body.dataset.loaded = "yes"')
+
+  await page.reload()
+  const files = page.getByRole('region', { name: 'Projektdateien' })
+  const preview = page.getByRole('region', { name: 'Textvorschau' })
+  await files.getByRole('button', { name: 'public', exact: true }).tap()
+  await files.getByRole('button', { name: 'index.html' }).tap()
+  await preview.getByText('First version', { exact: false }).waitFor()
+  await preview.getByRole('button', { name: 'Datei bearbeiten' }).tap()
+  await preview.getByLabel('Dateiinhalt').fill('<p>Stale text</p>')
+  await writeFile(index, '<!doctype html><title>Fixture</title><p>Concurrent update</p>')
+  await preview.getByRole('button', { name: 'Speichern' }).tap()
+  await preview.getByRole('alert').getByText('Die Datei wurde geändert.', { exact: false }).waitFor()
+  await preview.getByRole('button', { name: 'Entwurf verwerfen und neu laden' }).tap()
+  await preview.getByText('Concurrent update', { exact: false }).waitFor()
+  await preview.getByRole('button', { name: 'Datei bearbeiten' }).tap()
+  await preview.getByLabel('Dateiinhalt').fill('<!doctype html><title>Fixture</title><body>Edited preview<script src="app.js"></script></body>')
+  await preview.getByRole('button', { name: 'Speichern' }).tap()
+  await preview.getByText('Datei gespeichert.').waitFor()
+
+  const runs = page.getByRole('region', { name: 'Live-Ausgabe' })
+  await runs.getByRole('button', { name: 'Testlauf starten' }).tap()
+  await runs.getByText('Live-Ausgabe geprüft.').waitFor()
+  await runs.getByRole('status').filter({ hasText: 'Abgeschlossen' }).waitFor()
+  await page.reload()
+  await runs.getByText('Live-Ausgabe geprüft.').waitFor()
+
+  const site = page.getByRole('region', { name: 'Vorschau', exact: true })
+  await site.getByRole('button', { name: 'Vorschau starten' }).tap()
+  await site.getByRole('button', { name: 'Vorschau freigeben' }).tap()
+  const opened = context.waitForEvent('page')
+  await site.getByRole('button', { name: 'Vorschau öffnen' }).tap()
+  const popup = await opened
+  await popup.getByText('Edited preview').waitFor()
+  await popup.waitForFunction(() => document.body.dataset.loaded === 'yes')
+  await site.getByRole('button', { name: 'Vorschau stoppen' }).tap()
+  await site.getByRole('button', { name: 'Vorschau starten' }).waitFor()
+  assert.equal((await popup.reload()).status(), 403)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
+} catch (error) {
+  for (const { output } of services) console.error(output)
+  throw error
+} finally {
+  await browser?.close()
+  await Promise.all(services.map(async ({ child }) => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    const exited = once(child, 'exit')
+    child.kill()
+    await exited
+  }))
+}
