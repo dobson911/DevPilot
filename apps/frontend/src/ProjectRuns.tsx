@@ -38,7 +38,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
         if (event.sequence <= cursor.current) return
         cursor.current = event.sequence
         setEvents(previous => [...previous.slice(-249), event])
-        if (event.type === 'status' && event.message !== 'running') onFinished(run.id, event.message)
+        if (event.type === 'status' && event.message !== 'running' && event.message !== 'queued') onFinished(run.id, event.message)
       }
       socket.onclose = () => {
         if (stopped) return
@@ -70,7 +70,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
   return (
     <>
       <p role="status">{runStatusLabels[status] ?? status} · {connection}</p>
-      {status === 'running' && run.canCancel && (
+      {(status === 'running' || status === 'queued') && run.canCancel && (
         <>
           <button className="action" type="button" disabled={cancel === 'Abbruch angefordert …'} onClick={cancelRun}>Abbrechen</button>
           {cancel && <p role="status">{cancel}</p>}
@@ -154,7 +154,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
         signal: controller.signal,
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId, prompt: draft, ...(conversation ? { conversationId: conversation } : {}) }),
+          body: JSON.stringify({ agentId, prompt: draft, enqueue: true, ...(conversation ? { conversationId: conversation } : {}) }),
         } : kind !== 'demo' && conversation ? {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ conversationId: conversation,
@@ -206,7 +206,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
               setPromptSession(conversation)
               setPrompt(event.target.value)
             }} disabled={Boolean(session?.archivedAt)} required />
-          <button type="submit" className="action" disabled={busy || session === undefined || run?.status === 'running' || Boolean(session?.archivedAt) || !draft.trim()}>Agent starten</button>
+          <button type="submit" className="action" disabled={busy || session === undefined || Boolean(session?.archivedAt) || !draft.trim()}>Agent starten</button>
         </form>
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
       <button type="button" className="action" disabled={busy || run?.status === 'running'} onClick={() => start('demo')}>Testlauf starten</button>
@@ -218,7 +218,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
           <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onFinished={finishRun} />
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
-          {run.conversationId && run.status !== 'running' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId} />}
+          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

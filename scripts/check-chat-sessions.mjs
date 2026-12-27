@@ -171,6 +171,26 @@ try {
   assert.match(prompts.at(-1), /Multi guidance/)
   assert.match(prompts.at(-1), /Multi acceptance/)
   assert.deepEqual(agentWorkspaces.at(-1), { projectId: 'fixture-worktree', writableDirectories: ['src'] })
+  const blocker = await start('legacy', 'wait for cancellation')
+  assert.equal(blocker.status, 'running')
+  const enqueue = prompt => request('POST', runs, 202, {
+    agentId: 'fixture', conversationId: separate.id, prompt, enqueue: true,
+  })
+  const kept = await enqueue('Persisted queue item')
+  const discarded = await enqueue('Discarded queue item')
+  await request('PATCH', other, 409, { archived: true })
+  await request('POST', runs + '/' + discarded.id + '/cancel', 202)
+  await app.close()
+  app = open()
+  assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'queued')
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if ((await request('GET', runs + '/' + kept.id, 200)).run.status === 'completed') break
+    await delay(20)
+  }
+  assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'completed')
+  assert.equal(prompts.filter(prompt => prompt.endsWith('Persisted queue item')).length, 1)
+  assert.equal(prompts.some(prompt => prompt.endsWith('Discarded queue item')), false)
+
   console.log('PASS: session migration, persistence, context isolation, project ownership, archive and cancellation')
 } finally {
   await app?.close()

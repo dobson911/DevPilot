@@ -67,6 +67,11 @@ export function registerRunEvents(
       agent_run_id TEXT NOT NULL REFERENCES runs(id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS run_verifications_agent ON run_verifications(agent_run_id);
+    CREATE TABLE IF NOT EXISTS agent_queue (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      agent_id TEXT NOT NULL,
+      prompt TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS run_workspaces (
       run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
       workspace_id TEXT NOT NULL
@@ -120,6 +125,21 @@ export function registerRunEvents(
     SELECT r.id, r.status, k.name FROM run_verifications v
     JOIN runs r ON r.id = v.run_id JOIN run_checks k ON k.run_id = r.id
     WHERE v.agent_run_id = ? ORDER BY r.created_at DESC LIMIT 20
+  `)
+  const insertQueued = db.prepare('INSERT INTO agent_queue VALUES (?, ?, ?)')
+  db.exec("DELETE FROM agent_queue WHERE run_id IN (SELECT id FROM runs WHERE status != 'queued')")
+  const removeQueued = db.prepare('DELETE FROM agent_queue WHERE run_id = ?')
+  const countQueued = db.prepare('SELECT COUNT(*) AS count FROM agent_queue')
+  const nextQueued = db.prepare(`
+    SELECT r.id, r.project_id AS projectId, r.status, q.agent_id AS agentId, q.prompt,
+      l.conversation_id AS conversationId, w.workspace_id AS workspaceId
+    FROM agent_queue q JOIN runs r ON r.id = q.run_id
+    JOIN conversation_runs l ON l.run_id = r.id
+    LEFT JOIN run_workspaces w ON w.run_id = r.id
+    WHERE r.status = 'queued' ORDER BY r.rowid LIMIT 1
+  `)
+  const queuedSession = db.prepare(`
+    SELECT 1 FROM agent_queue q JOIN conversation_runs l ON l.run_id = q.run_id WHERE l.conversation_id = ?
   `)
   const storeWorkspace = db.prepare('INSERT INTO run_workspaces VALUES (?, ?)')
   const findWorkspace = db.prepare('SELECT workspace_id AS workspaceId FROM run_workspaces WHERE run_id = ?')
@@ -184,6 +204,7 @@ export function registerRunEvents(
   }
 
   app.addHook('onClose', async () => {
+    clearInterval(queueTimer)
     for (const timer of pending) clearTimeout(timer)
     const running = activeAgent
     running?.controller.abort()
@@ -195,7 +216,7 @@ export function registerRunEvents(
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     const run = activeAgent?.run.projectId === id ? activeAgent.run : latestRun.get(id) as Run | undefined
-    return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id), ...findWorkspace.get(run.id), ...verificationSource.get(run.id) } : null }
+    return { run: run ? { ...run, canCancel: run.status === 'queued' || activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id), ...findWorkspace.get(run.id), ...verificationSource.get(run.id) } : null }
   })
 
   app.get('/api/runs', async () => ({ runs: dashboardRuns.all().filter(run => projectExists(String(run.projectId))) }))
@@ -204,7 +225,7 @@ export function registerRunEvents(
     const { id, runId } = request.params
     const run = projectExists(id) ? runById.get(runId, id) : undefined
     if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
-    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId), ...findWorkspace.get(runId), ...verificationSource.get(runId) } }
+    return { run: { ...run, canCancel: run.status === 'queued' || activeAgent?.run.id === runId, ...findLink.get(runId), ...findCheck.get(runId), ...findWorkspace.get(runId), ...verificationSource.get(runId) } }
   })
 
   app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/review', async (request, reply) => {
@@ -335,8 +356,8 @@ export function registerRunEvents(
       if (!projectExists(id) || !conversation) return reply.code(404).send({ message: 'Session nicht gefunden.' })
       const title = request.body.title?.trim() ?? String(conversation.title)
       if (!title) return reply.code(400).send({ message: 'Gib der Session einen Namen.' })
-      if (request.body.archived && activeAgent?.run.projectId === id
-        && findLink.get(activeAgent.run.id)?.conversationId === conversationId) {
+      if (request.body.archived && (queuedSession.get(conversationId) || (activeAgent?.run.projectId === id
+        && findLink.get(activeAgent.run.id)?.conversationId === conversationId))) {
         return reply.code(409).send({ message: 'Diese Session hat einen aktiven Agentenlauf.' })
       }
       const archivedAt = request.body.archived === undefined ? conversation.archivedAt
@@ -354,6 +375,7 @@ export function registerRunEvents(
       if (!projectExists(id) || !projectChat.get(conversationId, id)) {
         return reply.code(404).send({ message: 'Session nicht gefunden.' })
       }
+      if (queuedSession.get(conversationId)) return reply.code(409).send({ message: 'Diese Session hat einen wartenden Auftrag.' })
       if (!worktrees) return reply.code(503).send({ message: 'Die isolierte Git-Laufzeit ist noch nicht verfügbar.' })
       const release = acquireProject(id)
       if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
@@ -370,21 +392,21 @@ export function registerRunEvents(
 
   app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
 
-  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string } }
+  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string; enqueue?: boolean } }
   app.post<AgentStart>('/api/projects/:id/runs', {
     schema: {
       body: {
         type: 'object', required: ['agentId', 'prompt'], additionalProperties: false,
         properties: {
           agentId: { type: 'string', maxLength: 40 }, prompt: { type: 'string', minLength: 1, maxLength: 16000 },
-          conversationId: { type: 'string', maxLength: 36 },
+          conversationId: { type: 'string', maxLength: 36 }, enqueue: { type: 'boolean' },
         },
       },
     },
   }, async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    if (activeAgent) return reply.code(409).send({ message: 'Es läuft bereits ein Agent.' })
+    if (!request.body.enqueue && (activeAgent || nextQueued.get())) return reply.code(409).send({ message: 'Es läuft oder wartet bereits ein Agent.' })
     const agent = agents.find(candidate => candidate.id === request.body.agentId)
     if (!agent) return reply.code(503).send({ message: 'Dieser Agent ist noch nicht eingerichtet.' })
     const prompt = request.body.prompt.trim()
@@ -398,7 +420,35 @@ export function registerRunEvents(
     if (session?.archivedAt) return reply.code(409).send({ message: 'Stelle die Session vor dem nächsten Prompt wieder her.' })
     const conversationId = existing ?? randomUUID()
     const workspaceId = worktrees?.get(id, conversationId)
-    const history = existing ? recentMessages.all(existing).reverse() : []
+    const release = activeAgent || nextQueued.get() ? undefined : acquireProject(id)
+    if (!release && !request.body.enqueue) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
+    if (!release && Number(countQueued.get()?.count) >= 50) {
+      return reply.code(429).send({ message: 'Die Warteschlange ist voll.' })
+    }
+    const run = { id: randomUUID(), projectId: id, status: release ? 'running' : 'queued' }
+    try {
+      const now = new Date().toISOString()
+      db.exec('BEGIN IMMEDIATE')
+      if (!existing) insertChat.run(conversationId, id, 'Allgemein', now)
+      insertRun.run(run.id, id, run.status, now)
+      insertLink.run(run.id, conversationId)
+      if (workspaceId) storeWorkspace.run(run.id, workspaceId)
+      if (!release) insertQueued.run(run.id, agent.id, prompt)
+      db.exec('COMMIT')
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      release?.()
+      throw error
+    }
+    if (release) launch(run, agent, prompt, conversationId, workspaceId, release)
+    else publish(run, 'status', 'queued')
+    return reply.code(release ? 201 : 202).send({ ...run, canCancel: true, conversationId, workspaceId })
+  })
+
+  function launch(run: Run, agent: AgentAdapter, prompt: string, conversationId: string,
+    workspaceId: string | undefined, release: () => void) {
+    const id = run.projectId
+    const history = recentMessages.all(conversationId).reverse()
     const agentPrompt = history.length
       ? 'Bisheriger Gesprächsverlauf zur Einordnung (JSON):\n' + JSON.stringify(history)
         + '\n\nAktuelle Aufgabe:\n' + prompt
@@ -406,19 +456,14 @@ export function registerRunEvents(
     const rules = projectRules?.(id)
     const instructions = rules && (rules.guidance || rules.acceptance || rules.writableDirectories)
       ? 'Projektvorgaben (JSON):\n' + JSON.stringify(rules) + '\n\n' : ''
-    const release = acquireProject(id)
-    if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
-    const run = { id: randomUUID(), projectId: id, status: 'running' }
     try {
-      const now = new Date().toISOString()
       db.exec('BEGIN IMMEDIATE')
-      if (!existing) insertChat.run(conversationId, id, 'Allgemein', now)
-      else touchChat.run(now, conversationId)
-      insertRun.run(run.id, id, run.status, now)
-      insertLink.run(run.id, conversationId)
-      if (workspaceId) storeWorkspace.run(run.id, workspaceId)
+      touchChat.run(new Date().toISOString(), conversationId)
       insertMessage.run(conversationId, 'user', prompt)
+      removeQueued.run(run.id)
+      changeStatus.run('running', run.id)
       db.exec('COMMIT')
+      run.status = 'running'
       publish(run, 'status', 'running')
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK')
@@ -468,19 +513,43 @@ export function registerRunEvents(
     }
 
     const done = Promise.resolve().then(execute).catch(() => {
-      request.log.error('Could not persist final agent status')
+      app.log.error('Could not persist final agent status')
     }).finally(() => {
       activeAgent = undefined
       release()
     })
     activeAgent = { run, controller, done }
-    return reply.code(201).send({ ...run, canCancel: true, conversationId, workspaceId })
-  })
+  }
+
+  type QueuedRun = Run & { agentId: string; conversationId: string; prompt: string; workspaceId: string | null }
+  const queueTimer = setInterval(() => {
+    if (activeAgent || !agents.length) return
+    const queued = nextQueued.get() as QueuedRun | undefined
+    if (!queued) return
+    try {
+      const agent = agents.find(candidate => candidate.id === queued.agentId)
+      if (!agent || !projectExists(queued.projectId)) {
+        publish(queued, 'status', 'failed')
+        removeQueued.run(queued.id)
+        return
+      }
+      const release = acquireProject(queued.projectId)
+      if (release) launch({ id: queued.id, projectId: queued.projectId, status: 'queued' },
+        agent, queued.prompt, queued.conversationId, queued.workspaceId ?? undefined, release)
+    } catch (error) {
+      app.log.error({ err: error }, 'Could not dispatch queued run')
+    }
+  }, 500)
+  queueTimer.unref()
 
   app.post<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId/cancel', async (request, reply) => {
     const { id, runId } = request.params
-    if (!projectExists(id) || !runById.get(runId, id)) {
-      return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
+    const run = projectExists(id) ? runById.get(runId, id) as Run | undefined : undefined
+    if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
+    if (run.status === 'queued') {
+      publish(run, 'status', 'cancelled')
+      removeQueued.run(runId)
+      return reply.code(202).send({ status: 'cancelled' })
     }
     if (activeAgent?.run.id !== runId) return reply.code(409).send({ message: 'Der Lauf ist bereits beendet.' })
     activeAgent.controller.abort()
