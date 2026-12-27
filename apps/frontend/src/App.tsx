@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import SystemStatus from './SystemStatus'
 import ProviderSettings from './ProviderSettings'
 import Projects from './Projects'
+import RecentRuns from './RecentRuns'
 import './App.css'
 
 const pages = [
@@ -11,10 +12,10 @@ const pages = [
 ] as const
 
 function currentPage() {
-  const hash = window.location.hash
-  const detail = /^#\/projekte\/([a-zA-Z0-9-]+)$/.exec(hash)
+  const [hash, query] = window.location.hash.split('?', 2)
+  const detail = /^#\/projekte\/([a-zA-Z0-9-]+)(?:\/laeufe\/([a-zA-Z0-9-]+))?$/.exec(hash)
   const page = pages.find(({ path }) => path === (detail ? '#/projekte' : hash)) ?? pages[0]
-  return { ...page, projectId: detail?.[1] ?? null }
+  return { ...page, projectId: detail?.[1] ?? null, runId: detail?.[2], sessionId: new URLSearchParams(query).get('session') ?? undefined }
 }
 
 function Dashboard() {
@@ -25,10 +26,7 @@ function Dashboard() {
         <p>Öffne ein bestehendes Projekt oder lege ein neues an.</p>
         <a className="action" href="#/projekte">Zu den Projekten <span aria-hidden="true">→</span></a>
       </section>
-      <section className="panel" aria-labelledby="activity-heading">
-        <h2 id="activity-heading">Letzte Aktivität</h2>
-        <p>Es wurden noch keine Aktivitäten erfasst.</p>
-      </section>
+      <RecentRuns />
       <SystemStatus />
     </div>
   )
@@ -73,7 +71,7 @@ function App() {
       <main id="main-content" tabIndex={-1}>
         <h1>{page.title}</h1>
         {page.path === '#/' && <Dashboard />}
-        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} />}
+        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} />}
         {page.path === '#/einstellungen' && <ProviderSettings />}
       </main>
     </div>

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { chromium } from 'playwright'
 
 const data = await mkdtemp(join(tmpdir(), 'devpilot-browser-'))
@@ -133,6 +134,21 @@ try {
   await site.getByRole('button', { name: 'Vorschau starten' }).waitFor()
   assert.equal((await popup.reload()).status(), 403)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  const fixture = new DatabaseSync(join(data, 'runs.sqlite'), { timeout: 5000 })
+  try {
+    fixture.prepare('INSERT INTO runs VALUES (?, ?, ?, ?)').run('dashboard-fixture', id, 'completed', new Date().toISOString())
+    fixture.prepare('INSERT INTO conversation_runs VALUES (?, ?)').run('dashboard-fixture', dashboardSession)
+    fixture.prepare('UPDATE conversations SET archived_at = ? WHERE id = ?').run(new Date().toISOString(), dashboardSession)
+  } finally {
+    fixture.close()
+  }
+  await sessionSelect.selectOption(troubleshooting)
+  await navigation.getByRole('link', { name: 'Dashboard', exact: true }).tap()
+  await page.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
+  await runs.getByRole('button', { name: 'Wiederherstellen' }).waitFor()
+  assert.match(page.url(), /\/laeufe\/dashboard-fixture/)
+  assert.equal(await sessionSelect.inputValue(), dashboardSession)
+
   console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
 } catch (error) {
   for (const { output } of services) console.error(output)

@@ -13,7 +13,7 @@ function projectDate(project: Project) {
   return <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleString('de-DE')}</time>
 }
 
-export default function Projects({ projectId }: { projectId: string | null }) {
+export default function Projects({ projectId, runId, sessionId }: { projectId: string | null; runId?: string; sessionId?: string }) {
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [name, setName] = useState('')
@@ -131,7 +131,7 @@ export default function Projects({ projectId }: { projectId: string | null }) {
       {projectId && load.kind === 'ready' && (
         <>
           <ProjectFiles projectId={projectId} />
-          <ProjectRuns key={projectId} projectId={projectId} />
+          <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} />
           <ProjectPreview projectId={projectId} />
           <ProjectTerminal projectId={projectId} />
           <ProjectGit projectId={projectId} />

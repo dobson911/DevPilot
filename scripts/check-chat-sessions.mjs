@@ -64,6 +64,9 @@ try {
   app = open()
   const legacy = await request('GET', sessions + '/legacy', 200)
   assert.equal(legacy.conversation.title, 'Allgemein')
+  assert.equal((await request('GET', '/api/runs', 200)).runs[0].conversationId, 'legacy')
+  assert.equal((await request('GET', runs + '/old-run', 200)).run.conversationId, 'legacy')
+  await request('GET', '/api/projects/beta/runs/old-run', 404)
   assert.equal(legacy.messages[0].text, 'Alpha-only history')
   assert.equal((await request('GET', runs + '/latest', 200)).run.conversationId, 'legacy')
   assert.deepEqual((await request('GET', '/api/projects/multi/conversations', 200)).conversations.map(item => item.title),

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { runStatusLabels } from './runStatusLabels'
 import ProjectChatHistory, { type ChatSession } from './ProjectChatHistory'
 
 type Run = { id: string; status: string; canCancel?: boolean; conversationId?: string }
 type RunEvent = { sequence: number; type: 'status' | 'log'; message: string }
-const statusLabels: Record<string, string> = {
-  running: 'Läuft', completed: 'Abgeschlossen', interrupted: 'Unterbrochen', failed: 'Fehlgeschlagen', cancelled: 'Abgebrochen',
-}
+
 
 function RunOutput({ projectId, run, showEvents, onFinished }: {
   projectId: string; run: Run; showEvents: boolean; onFinished(runId: string, status: string): void
@@ -68,7 +67,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
 
   return (
     <>
-      <p role="status">{statusLabels[status] ?? status} · {connection}</p>
+      <p role="status">{runStatusLabels[status] ?? status} · {connection}</p>
       {status === 'running' && run.canCancel && (
         <>
           <button className="action" type="button" disabled={cancel === 'Abbruch angefordert …'} onClick={cancelRun}>Abbrechen</button>
@@ -78,7 +77,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
       {showEvents && events.length > 0 && (
         <ol className="run-events" aria-label="Ereignisse">
           {events.map(event => (
-            <li key={event.sequence}>{event.type === 'status' ? (statusLabels[event.message] ?? event.message) : event.message}</li>
+            <li key={event.sequence}>{event.type === 'status' ? (runStatusLabels[event.message] ?? event.message) : event.message}</li>
           ))}
         </ol>
       )}
@@ -86,7 +85,7 @@ function RunOutput({ projectId, run, showEvents, onFinished }: {
   )
 }
 
-export default function ProjectRuns({ projectId }: { projectId: string }) {
+export default function ProjectRuns({ projectId, initialRunId, initialSessionId }: { projectId: string; initialRunId?: string; initialSessionId?: string }) {
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string }[]>([])
   const [agentId, setAgentId] = useState('')
@@ -112,7 +111,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
     async function readLatest() {
       try {
         const [response, agentResponse] = await Promise.all([
-          fetch(`${route}/latest`, { signal: controller.signal, cache: 'no-store' }),
+          fetch(`${route}/${initialRunId ?? 'latest'}`, { signal: controller.signal, cache: 'no-store' }),
           fetch('/api/agents', { signal: controller.signal, cache: 'no-store' }),
         ])
         if (!response.ok || !agentResponse.ok) throw new Error('Could not read runs')
@@ -135,7 +134,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
       controller.abort()
       pending.current?.abort()
     }
-  }, [route])
+  }, [route, initialRunId])
 
   async function start(kind: 'agent' | 'demo') {
     if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
@@ -180,7 +179,7 @@ export default function ProjectRuns({ projectId }: { projectId: string }) {
   return (
     <section className="panel" aria-labelledby="run-output-heading">
       <h2 id="run-output-heading">Live-Ausgabe</h2>
-      <ProjectChatHistory projectId={projectId} session={session ?? null} disabled={busy} onSelect={setSession} revision={chatRevision} />
+      <ProjectChatHistory projectId={projectId} initialSessionId={initialSessionId} session={session ?? null} disabled={busy} onSelect={setSession} revision={chatRevision} />
       {agents.length > 0 ? (
         <form className="project-form" onSubmit={event => {
           event.preventDefault()

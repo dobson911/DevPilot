@@ -77,6 +77,13 @@ export function registerRunEvents(
   db.exec('CREATE INDEX IF NOT EXISTS conversations_session_order ON conversations(project_id, archived_at, updated_at DESC)')
 
   const runById = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE id = ? AND project_id = ?')
+  const dashboardRuns = db.prepare(`
+    SELECT r.id, r.project_id AS projectId, r.status, r.created_at AS createdAt,
+      c.id AS conversationId, c.title
+    FROM runs r JOIN conversation_runs l ON l.run_id = r.id
+    JOIN conversations c ON c.id = l.conversation_id AND c.project_id = r.project_id
+    ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.rowid DESC LIMIT 20
+  `)
   const insertRun = db.prepare('INSERT INTO runs (id, project_id, status, created_at) VALUES (?, ?, ?, ?)')
   const latestRun = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
   const insertEvent = db.prepare(`
@@ -136,6 +143,15 @@ export function registerRunEvents(
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     const run = activeAgent?.run.projectId === id ? activeAgent.run : latestRun.get(id) as Run | undefined
     return { run: run ? { ...run, canCancel: activeAgent?.run.id === run.id, ...findLink.get(run.id) } : null }
+  })
+
+  app.get('/api/runs', async () => ({ runs: dashboardRuns.all().filter(run => projectExists(String(run.projectId))) }))
+
+  app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId', async (request, reply) => {
+    const { id, runId } = request.params
+    const run = projectExists(id) ? runById.get(runId, id) : undefined
+    if (!run) return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
+    return { run: { ...run, canCancel: activeAgent?.run.id === runId, ...findLink.get(runId) } }
   })
 
   app.post<{ Params: { id: string } }>('/api/projects/:id/runs/demo', async (request, reply) => {

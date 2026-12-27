@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react'
 export type ChatSession = { id: string; title: string; archivedAt: string | null }
 type Message = { id: number; role: 'user' | 'assistant'; text: string }
 
-export default function ProjectChatHistory({ projectId, session, disabled, onSelect, revision }: {
+export default function ProjectChatHistory({ projectId, initialSessionId, session, disabled, onSelect, revision }: {
   projectId: string
+  initialSessionId?: string
   session: ChatSession | null
   disabled: boolean
   onSelect(session: ChatSession | null): void
@@ -32,7 +33,7 @@ export default function ProjectChatHistory({ projectId, session, disabled, onSel
         if (!response.ok) throw new Error()
         const listing = await response.json() as { conversations: ChatSession[] }
         if (controller.signal.aborted) return
-        const preferred = selectedId ?? window.localStorage.getItem(storageKey)
+        const preferred = selectedId ?? initialSessionId ?? window.localStorage.getItem(storageKey)
         const selected = listing.conversations.find(item => item.id === preferred)
           ?? listing.conversations.find(item => !item.archivedAt) ?? null
         setSessions(listing.conversations)
@@ -52,7 +53,7 @@ export default function ProjectChatHistory({ projectId, session, disabled, onSel
 
     void read()
     return () => controller.abort()
-  }, [selectedId, onSelect, route, storageKey, revision, refresh])
+  }, [selectedId, initialSessionId, onSelect, route, storageKey, revision, refresh])
 
   function select(next: ChatSession) {
     window.localStorage.setItem(storageKey, next.id)
