@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -19,6 +19,7 @@ const retainedEvents = 250
 
 export function registerRunEvents(
   app: FastifyInstance, directory: string, projectExists: (id: string) => boolean, agents: AgentAdapter[] = [],
+  authorized: (request: FastifyRequest) => boolean = () => true,
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -199,7 +200,11 @@ export function registerRunEvents(
     const subscribers = listeners.get(runId) ?? new Set<Listener>()
     subscribers.add(send)
     listeners.set(runId, subscribers)
+    const recheck = setInterval(() => {
+      if (!authorized(request)) socket.close(1008, 'Session expired')
+    }, 5000)
     socket.once('close', () => {
+      clearInterval(recheck)
       subscribers.delete(send)
       if (subscribers.size === 0) listeners.delete(runId)
     })
