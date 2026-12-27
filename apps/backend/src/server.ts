@@ -11,6 +11,7 @@ import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js
 import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
 import { createProjectLocks } from './project-locks.js'
+import { registerProjectTerminal } from './project-terminal.js'
 
 const app = Fastify({
   logger: true
@@ -56,6 +57,11 @@ if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
 const acquireProject = createProjectLocks()
 registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   agents, access.authorized, acquireProject)
+const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity) : undefined
+registerProjectTerminal(app, {
+  runtime: terminalRuntime, authorized: access.authorized, acquireProject,
+  projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+})
 app.addHook('onClose', async () => projects.close())
 
 app.get('/api/projects', async () => projects.list())
@@ -174,4 +180,13 @@ const start = async () => {
   }
 };
 
-start();
+function shutdown() {
+  void app.close().catch(error => {
+    app.log.error(error)
+    process.exitCode = 1
+  })
+}
+
+process.once('SIGTERM', shutdown)
+process.once('SIGINT', shutdown)
+void start()

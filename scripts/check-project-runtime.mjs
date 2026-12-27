@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { createProjectRuntime } from '../apps/backend/dist/project-runtime.js'
 
 const base = await mkdtemp(join(tmpdir(), 'devpilot-runtime-'))
@@ -34,6 +35,12 @@ const run = await runtime.execute({
 assert.equal(run.exitCode, 0, output)
 assert.match(output, /container checks passed/)
 assert.equal(await readFile(join(project, 'test-output.txt'), 'utf8'), 'ok')
+
+const lineInput = new PassThrough()
+lineInput.end('cd /workspace\nprintf "%s" terminal > shell-output.txt\nexit\n')
+const shell = await runtime.execute({ projectId, command: ['/bin/sh', '-i'], input: lineInput, timeoutSeconds: 10 })
+assert.equal(shell.exitCode, 0)
+assert.equal(await readFile(join(project, 'shell-output.txt'), 'utf8'), 'terminal')
 
 const timed = await runtime.execute({ projectId, command: ['sleep', '30'], timeoutSeconds: 1 })
 assert.equal(timed.timedOut, true)

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import type { Readable } from 'node:stream'
 import { projectIdPattern } from './projects.js'
 
 const docker = promisify(execFile)
@@ -22,7 +23,7 @@ export async function assertRootlessDocker() {
 type RunOptions = {
   projectId: string
   command: readonly [string, ...string[]]
-  input?: string
+  input?: string | Readable
   timeoutSeconds?: number
   signal?: AbortSignal
   onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
@@ -107,7 +108,12 @@ export function createProjectRuntime(
             child.stdin.on('error', error => {
               if ((error as NodeJS.ErrnoException).code !== 'EPIPE') reject(error)
             })
-            child.stdin.end(input)
+            if (typeof input === 'object') {
+              input.pipe(child.stdin)
+              child.once('close', () => input.unpipe(child.stdin))
+            } else {
+              child.stdin.end(input)
+            }
             child.once('close', code => resolve(code ?? 1))
           })
           controller.signal.throwIfAborted()

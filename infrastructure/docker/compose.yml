@@ -6,6 +6,7 @@ services:
       target: backend
     user: "${DEVPILOT_SERVICE_UID:-1000}:${DEVPILOT_SERVICE_GID:-1000}"
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
       DEVPILOT_BIND_HOST: 0.0.0.0
       DEVPILOT_PREVIEW_BIND_HOST: 0.0.0.0
