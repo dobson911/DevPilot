@@ -60,3 +60,12 @@ set +C
 ```
 
 Der verwaltete Schlüsselspeicher ist für den Gateway maßgeblich. Wenn ein Schlüssel in der App entfernt wird, sind neue Aufrufe für diesen Anbieter erst wieder möglich, nachdem ein neuer Schlüssel gespeichert wurde. Die Schlüsseldatei und verschlüsselte Datenbank getrennt sichern. Die Schlüsseldatei bei einer Wiederherstellung wiederverwenden.
+
+
+## Optionale Push-Benachrichtigungen
+
+Web Push benötigt die geschützte DevPilot-HTTPS-Adresse. Chrome/Android (FCM) und Firefox (Mozilla Push) werden unterstützt. Die Zustellung setzt ausgehenden HTTPS-Zugriff des Backends auf den jeweiligen Browser-Push-Dienst voraus.
+
+**Raspberry Pi.** Im DevPilot-Checkout mit installierten npm-Abhängigkeiten erzeugt `npx --no-install web-push generate-vapid-keys --json` ein VAPID-Schlüsselpaar. Speichere die erzeugten Felder `publicKey` und `privateKey` zusammen mit einem `subject` im Format `mailto:deine-adresse` in einer JSON-Datei außerhalb des Repositories. Erlaube Lesezugriff für den Backend-Dienst und setze `DEVPILOT_PUSH_VAPID_FILE` in der lokalen Compose-Konfiguration auf den absoluten Dateipfad. Ergänze bei den bisherigen Compose-Befehlen `-f infrastructure/docker/compose.notifications.yml`.
+
+Aktiviere auf dem Motorola unter **Einstellungen → Benachrichtigungen** den Empfang. Starte einen Agentenlauf, wechsle zur Startseite des Telefons und prüfe Zustellung sowie den Link zum Lauf. Bei Wechsel des VAPID-Schlüsselpaars sollten die Geräte ihre Browser-Benachrichtigungen für die DevPilot-Adresse löschen und erneut anmelden.

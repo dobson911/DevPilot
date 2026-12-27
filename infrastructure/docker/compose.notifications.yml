@@ -1,0 +1,9 @@
+services:
+  backend:
+    environment:
+      DEVPILOT_PUSH_VAPID_FILE: /run/secrets/push_vapid
+    secrets: [push_vapid]
+
+secrets:
+  push_vapid:
+    file: "${DEVPILOT_PUSH_VAPID_FILE:?Set the absolute VAPID JSON file path}"

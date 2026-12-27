@@ -13,6 +13,7 @@ import { openProjects, projectIdPattern } from './projects.js'
 import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
+import { registerProjectNotifications } from './project-notifications.js'
 import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
 const app = Fastify({
@@ -89,6 +90,9 @@ if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
     { kind: 'claude', network: agentNetwork })))
 }
+const pushFile = process.env.DEVPILOT_PUSH_VAPID_FILE
+if (pushFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Web Push benötigt einen geschützten HTTPS-Zugang.')
+const notify = registerProjectNotifications(app, dataDirectory, pushFile ? JSON.parse(readFileSync(pushFile, 'utf8')) : undefined)
 const acquireProject = createProjectLocks()
 const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity) : undefined
 registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
@@ -105,7 +109,7 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
       projectId: id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
     })
     return result.exitCode
-  } : undefined, projects.rules)
+  } : undefined, projects.rules, notify)
 
 type RulesRequest = { Params: { id: string }; Body: { guidance: string; acceptance: string; writableDirectories?: string[] } }
 app.get<RulesRequest>('/api/projects/:id/rules', async (request, reply) => {

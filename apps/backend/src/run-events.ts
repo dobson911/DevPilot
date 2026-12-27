@@ -26,6 +26,7 @@ export function registerRunEvents(
   gitSnapshot?: (projectId: string) => Promise<GitSnapshot | undefined>,
   runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void) => Promise<number | null>,
   projectRules?: (projectId: string) => { guidance: string; acceptance: string; writableDirectories?: string[] },
+  notify?: (run: Run & { conversationId?: string }) => void,
 ) {
   const db = new DatabaseSync(join(directory, 'runs.sqlite'))
   const listeners = new Map<string, Set<Listener>>()
@@ -142,6 +143,16 @@ export function registerRunEvents(
       throw error
     }
     for (const listener of listeners.get(run.id) ?? []) listener(event)
+    if (notify && type === 'status' && (message === 'completed' || message === 'failed')) {
+      const linked = findLink.get(run.id)
+      if (linked || findCheck.get(run.id)) {
+        try {
+          notify({ ...run, status: message, conversationId: linked ? String(linked.conversationId) : undefined })
+        } catch {
+          app.log.warn('Could not queue project notification')
+        }
+      }
+    }
   }
 
   for (const run of db.prepare("SELECT id, project_id AS projectId, status FROM runs WHERE status = 'running'").all() as Run[]) {
