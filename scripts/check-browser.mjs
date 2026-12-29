@@ -175,6 +175,48 @@ try {
   await page.goBack()
   await runs.getByRole('heading', { name: 'Live-Ausgabe' }).waitFor()
 
+  const gitFixture = { id: 8, slug: 'fixture/private', defaultBranch: 'main', private: true }
+  await page.route('**/api/github/repositories?*', route => route.fulfill({ json: { repositories: [gitFixture], hasNext: false } }))
+  await page.route('**/api/github/repositories/fixture/private/branches?*', route => route.fulfill({ json: {
+    id: 8, defaultBranch: 'main', branches: [{ name: 'main', sha: 'a'.repeat(40), protected: true },
+      { name: 'feature', sha: 'b'.repeat(40), protected: false }], hasNext: false,
+  } }))
+  let importRequest
+  await page.route('**/api/github/import', route => {
+    importRequest = route.request().postDataJSON()
+    return route.fulfill({ status: 201, json: { id } })
+  })
+  await navigation.getByRole('link', { name: 'Projekte' }).tap()
+  await page.getByRole('button', { name: 'fixture/private', exact: true }).tap()
+  await page.getByLabel('Branch (Standard: main)').selectOption('feature')
+  await page.getByText('b'.repeat(40)).waitFor()
+  await page.getByRole('button', { name: 'Von GitHub importieren' }).tap()
+  await page.getByRole('heading', { name: 'Browser-Abnahme' }).waitFor()
+  assert.deepEqual(importRequest, { repo: 'fixture/private', branch: 'feature', sha: 'b'.repeat(40), remoteId: 8 })
+
+  const issueFixture = { number: 7, title: 'Mobile Issue-Probe', state: 'open', body: 'Testbeschreibung', labels: [] }
+  await page.route('**/github/issues?*', route => route.fulfill({ json: {
+    available: true, writable: true, issues: [issueFixture], hasNext: false,
+  } }))
+  await page.route('**/github/issues/7', route => route.fulfill({ json: issueFixture }))
+  await page.route('**/github/issues/7/comments?*', route => route.fulfill({ json: { comments: [], hasNext: false } }))
+  await page.route('**/github/issues/labels?*', route => route.fulfill({ json: { labels: ['bug'], hasNext: false } }))
+  let issueAction
+  await page.route('**/github/issues/actions', route => {
+    issueAction = route.request().postDataJSON()
+    return route.fulfill({ json: { number: 7 } })
+  })
+  await projectTabs.getByRole('link', { name: 'Issues' }).tap()
+  await page.getByRole('button', { name: '#7 · Mobile Issue-Probe' }).tap()
+  await page.getByLabel('Kommentar', { exact: true }).fill('Browser-Kommentar')
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Kommentar auf GitHub senden' }).tap()
+  await page.getByText('GitHub-Aktion bestätigt.').waitFor()
+  assert.equal(issueAction.action, 'comment')
+  assert.equal(issueAction.confirmed, true)
+  assert.equal(issueAction.body, 'Browser-Kommentar')
+  console.log('PASS: mobile Repo-Picker, Branch-SHA und bestätigte Issue-Aktion')
+
   console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
 } catch (error) {
   for (const { output } of services) console.error(output)

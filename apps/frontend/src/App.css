@@ -251,3 +251,5 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 .project-tabs a[aria-current='page'] { border-color: var(--accent); color: var(--accent); }
 .project-tools summary { cursor: pointer; padding: 8px 0; }
 .project-view [hidden] { display: none; }
+.issue-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-form details label { display: block; }

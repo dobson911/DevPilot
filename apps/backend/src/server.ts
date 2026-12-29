@@ -297,6 +297,7 @@ const githubTokenFile = process.env.DEVPILOT_GITHUB_TOKEN_FILE
 if (githubTokenFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Private GitHub-Zugänge benötigen HTTPS.')
 registerGitHub(app, {
   directory: projects.directory,
+  issueStateDirectory: dataDirectory,
   token: githubTokenFile ? readFileSync(githubTokenFile, 'utf8').trim() : undefined,
   allowed: new Set((process.env.DEVPILOT_GITHUB_REPOSITORIES ?? '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean)),
   owner: agentNetwork ? projectIdentity : undefined,

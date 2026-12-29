@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { AcquireProject } from './project-locks.js'
+import { GitHubFailure, registerGitHubIssues } from './github-issues.js'
 import { execFile } from 'node:child_process'
 import { chown, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -18,6 +19,7 @@ type Draft = { number: number; head: { sha: string }; html_url: string }
 
 export function registerGitHub(app: FastifyInstance, options: {
   directory: string
+  issueStateDirectory?: string
   token?: string
   allowed: Set<string>
   owner?: { uid: number; gid: number }
@@ -65,7 +67,7 @@ export function registerGitHub(app: FastifyInstance, options: {
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     })
-    if (!result.ok) throw new Error('GitHub antwortete mit HTTP ' + result.status + '.')
+    if (!result.ok) throw new GitHubFailure(result.status)
     return result
   }
 
@@ -84,6 +86,18 @@ export function registerGitHub(app: FastifyInstance, options: {
     }
     return data
   }
+
+  if (options.issueStateDirectory) registerGitHubIssues(app, {
+    directory: options.issueStateDirectory,
+    request: remoteRequest,
+    async repository(id) {
+      const repo = options.projectExists(id) ? options.repository(id) : undefined
+      if (!repo) return undefined
+      const remote = await remoteMetadata(repo.slug)
+      if (repo.remoteId && remote.id !== repo.remoteId) throw new GitHubFailure(403)
+      return { ...repo, credential: Boolean(repo.remoteId && credential(repo.slug)) }
+    },
+  })
 
   app.get<{ Querystring: { page?: number; search?: string } }>('/api/github/repositories', {
     schema: { querystring: { type: 'object', properties: {

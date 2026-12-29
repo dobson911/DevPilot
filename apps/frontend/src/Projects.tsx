@@ -9,6 +9,7 @@ import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
 import ProjectGitHub, { GitHubImport } from './ProjectGitHub'
 import ProjectGit from './ProjectGit'
+import ProjectIssues from './ProjectIssues'
 import { projectTabs, projectTools, projectLink, type ProjectTab } from './project-navigation'
 
 type Project = { id: string; name: string; createdAt: string; repository?: { slug: string; base: string; baseSha?: string } }
@@ -159,7 +160,7 @@ export default function Projects({ projectId, runId, sessionId, tab }: {
               initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
           </div>
           <div hidden={tab !== 'dateien'}><ProjectFiles key={workingProject} projectId={workingProject ?? projectId} /></div>
-          {tab === 'issues' && <section className="panel"><h2>Issues</h2><p>Die GitHub-Issue-Verwaltung folgt im nächsten Schritt.</p></section>}
+          <div hidden={tab !== 'issues'}><ProjectIssues projectId={projectId} visible={tab === 'issues'} /></div>
           {tab === 'git' && <>
             <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />
             <ProjectGitHub key={workspaceId ?? projectId} projectId={projectId} workspaceId={workspaceId} />
