@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { DatabaseSync } from 'node:sqlite'
+import { openVersionedStore } from './sqlite-store.js'
 import { join } from 'node:path'
 import webPush from 'web-push'
 
@@ -24,8 +24,9 @@ export function registerProjectNotifications(app: FastifyInstance, directory: st
   if (!vapid) return undefined
 
   webPush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey)
-  const db = new DatabaseSync(join(directory, 'notifications.sqlite'))
-  db.exec('CREATE TABLE IF NOT EXISTS subscriptions (endpoint TEXT PRIMARY KEY NOT NULL, keys TEXT NOT NULL) STRICT')
+  const db = openVersionedStore(join(directory, 'notifications.sqlite'), [db => db.exec(
+    'CREATE TABLE IF NOT EXISTS subscriptions (endpoint TEXT PRIMARY KEY NOT NULL, keys TEXT NOT NULL) STRICT',
+  )])
   const insert = db.prepare('INSERT INTO subscriptions VALUES (?, ?) ON CONFLICT(endpoint) DO UPDATE SET keys = excluded.keys')
   const remove = db.prepare('DELETE FROM subscriptions WHERE endpoint = ?')
   const lookup = db.prepare('SELECT 1 FROM subscriptions WHERE endpoint = ?')

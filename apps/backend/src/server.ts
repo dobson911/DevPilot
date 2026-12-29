@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
 import { registerAccess } from './access.js'
+import { registerApiContract } from './api-contract.js'
 import { openCredentialVault, providers } from './credential-vault.js'
 import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
@@ -21,9 +22,11 @@ import { copyBuild, registerDeployments } from './project-deployments.js'
 import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
 const app = Fastify({
-  logger: true
+  logger: true,
+  logController: new Fastify.LogController({ disableRequestLogging: true }),
 });
 
+registerApiContract(app)
 await app.register(websocket, { options: { maxPayload: 4096 } })
 
 const bindHost = process.env.DEVPILOT_BIND_HOST ?? '127.0.0.1'
@@ -313,11 +316,8 @@ app.get<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) 
   return project ?? reply.code(404).send({ message: 'Projekt nicht gefunden.' })
 })
 
-app.post('/api/projects', async (request, reply) => {
-  const body = request.body
-  const name = typeof body === 'object' && body !== null && 'name' in body && typeof body.name === 'string'
-    ? body.name.trim()
-    : ''
+app.post<{ Body: { name?: unknown } }>('/api/projects', async (request, reply) => {
+  const name = typeof request.body?.name === 'string' ? request.body.name.trim() : ''
   if (name.length === 0 || name.length > 100 || /[\u0000-\u001f\u007f]/u.test(name)) {
     return reply.code(400).send({ message: 'Der Projektname muss 1 bis 100 Zeichen enthalten.' })
   }

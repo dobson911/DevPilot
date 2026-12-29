@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chownSync, mkdirSync, renameSync, readdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { openVersionedStore } from './sqlite-store.js'
 
 export type Project = { id: string; name: string; createdAt: string }
 
@@ -10,11 +10,7 @@ export const projectIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-
 export function openProjects(dataDirectory: string, owner?: { uid: number; gid: number }) {
   const projectDirectory = join(dataDirectory, 'projects')
   mkdirSync(projectDirectory, { recursive: true })
-  const database = new DatabaseSync(join(dataDirectory, 'devpilot.sqlite'))
-
-  try {
-    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE')
-    database.exec(`
+  const database = openVersionedStore(join(dataDirectory, 'devpilot.sqlite'), [database => database.exec(`
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY NOT NULL,
         name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
@@ -43,7 +39,10 @@ export function openProjects(dataDirectory: string, owner?: { uid: number; gid: 
         project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
         commands TEXT NOT NULL
       ) STRICT;
-    `)
+  `)])
+
+  try {
+    database.exec('BEGIN IMMEDIATE')
     const known = new Set(database.prepare('SELECT id FROM projects').all().map(row => row.id))
     // A crash before COMMIT can leave an empty directory. Preserve directories with contents.
     for (const entry of readdirSync(projectDirectory, { withFileTypes: true })) {

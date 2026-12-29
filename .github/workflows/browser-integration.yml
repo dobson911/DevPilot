@@ -7,12 +7,21 @@ on:
       - '.github/workflows/browser-integration.yml'
       - 'apps/**'
       - 'package-lock.json'
+      - 'package.json'
+      - 'scripts/check-foundation.mjs'
       - 'scripts/check-browser.mjs'
       - 'scripts/check-chat-sessions.mjs'
       - 'scripts/check-notifications.mjs'
       - 'scripts/check-dynamic-preview.mjs'
       - 'scripts/check-deployments.mjs'
       - 'scripts/check-github-projects.mjs'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/browser-integration.yml'
+      - 'apps/**'
+      - 'package*.json'
+      - 'scripts/check-*.mjs'
   workflow_dispatch:
 
 permissions:
@@ -28,7 +37,9 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run build
+      - run: node scripts/check-foundation.mjs
       - run: node scripts/check-chat-sessions.mjs
       - run: node scripts/check-notifications.mjs
       - run: node scripts/check-dynamic-preview.mjs

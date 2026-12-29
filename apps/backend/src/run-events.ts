@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
 import type { GitSnapshot } from './project-git.js'
 import type { AcquireProject } from './project-locks.js'
-import { DatabaseSync } from 'node:sqlite'
+import { openVersionedStore } from './sqlite-store.js'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
@@ -31,14 +31,7 @@ export function registerRunEvents(
   verified?: (projectId: string, commit: string) => void,
   checkpoints?: (id: string, runId: string, action: 'before' | 'after' | 'restore') => Promise<string | undefined>,
 ) {
-  const db = new DatabaseSync(join(directory, 'runs.sqlite'))
-  const listeners = new Map<string, Set<Listener>>()
-  const pending = new Set<NodeJS.Timeout>()
-  let activeAgent: { run: Run; controller: AbortController; done: Promise<void> } | undefined
-
-  db.exec(`
-    PRAGMA busy_timeout = 5000;
-    PRAGMA foreign_keys = ON;
+  const db = openVersionedStore(join(directory, 'runs.sqlite'), [db => db.exec(`
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY NOT NULL,
       project_id TEXT NOT NULL,
@@ -103,17 +96,20 @@ export function registerRunEvents(
       timestamp TEXT NOT NULL,
       PRIMARY KEY (run_id, sequence)
     ) STRICT;
-  `)
-  if (!db.prepare('PRAGMA table_info(conversations)').all().some(column => column.name === 'archived_at')) {
-    db.exec(`
-      BEGIN IMMEDIATE;
-      ALTER TABLE conversations ADD COLUMN archived_at TEXT;
-      UPDATE conversations SET title = 'Allgemein'
-        WHERE project_id IN (SELECT project_id FROM conversations GROUP BY project_id HAVING COUNT(*) = 1);
-      COMMIT;
-    `)
-  }
-  db.exec('CREATE INDEX IF NOT EXISTS conversations_session_order ON conversations(project_id, archived_at, updated_at DESC)')
+  `), db => {
+    // Older unversioned stores may already have this column. Do not rename their sessions again.
+    if (!db.prepare('PRAGMA table_info(conversations)').all().some(column => column.name === 'archived_at')) {
+      db.exec(`
+        ALTER TABLE conversations ADD COLUMN archived_at TEXT;
+        UPDATE conversations SET title = 'Allgemein'
+          WHERE project_id IN (SELECT project_id FROM conversations GROUP BY project_id HAVING COUNT(*) = 1);
+      `)
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS conversations_session_order ON conversations(project_id, archived_at, updated_at DESC)')
+  }])
+  const listeners = new Map<string, Set<Listener>>()
+  const pending = new Set<NodeJS.Timeout>()
+  let activeAgent: { run: Run; controller: AbortController; done: Promise<void> } | undefined
 
   const runById = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE id = ? AND project_id = ?')
   const dashboardRuns = db.prepare(`
