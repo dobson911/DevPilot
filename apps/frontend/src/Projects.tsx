@@ -9,6 +9,7 @@ import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
 import ProjectGitHub, { GitHubImport } from './ProjectGitHub'
 import ProjectGit from './ProjectGit'
+import { projectTabs, projectTools, projectLink, type ProjectTab } from './project-navigation'
 
 type Project = { id: string; name: string; createdAt: string }
 type LoadState = { kind: 'loading' | 'error' | 'missing' } | { kind: 'ready'; projects: Project[] }
@@ -17,7 +18,9 @@ function projectDate(project: Project) {
   return <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleString('de-DE')}</time>
 }
 
-export default function Projects({ projectId, runId, sessionId }: { projectId: string | null; runId?: string; sessionId?: string }) {
+export default function Projects({ projectId, runId, sessionId, tab }: {
+  projectId: string | null; runId?: string; sessionId?: string; tab: ProjectTab
+}) {
   const [workspaceId, setWorkspaceId] = useState<string>()
   const workingProject = workspaceId ?? projectId
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
@@ -137,15 +140,32 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
       </section>
       {projectId && load.kind === 'ready' && (
         <>
-          <ProjectFiles key={workingProject} projectId={workingProject ?? projectId} />
-          <ProjectToolchain key={projectId} projectId={projectId} />
-          <ProjectRules projectId={projectId} />
-          <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
-          <ProjectDeployment key={projectId} projectId={projectId} />
-          <ProjectPreview key={workingProject} projectId={workingProject ?? projectId} />
-          <ProjectTerminal key={workingProject} projectId={workingProject ?? projectId} />
-          <ProjectGitHub key={workspaceId ?? projectId} projectId={projectId} workspaceId={workspaceId} />
-          <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />
+          <nav className="project-tabs" aria-label="Projektbereiche">
+            {projectTabs.map(({ id, label }) => <a key={id} href={projectLink(projectId, id, sessionId)}
+              aria-current={tab === id ? 'page' : undefined}>{label}</a>)}
+          </nav>
+          <details className="project-tools">
+            <summary>Projektwerkzeuge</summary>
+            <nav className="project-tabs" aria-label="Projektwerkzeuge">
+              {projectTools.map(({ id, label }) => <a key={id} href={projectLink(projectId, id, sessionId)}
+                aria-current={tab === id ? 'page' : undefined}>{label}</a>)}
+            </nav>
+          </details>
+          <div hidden={tab !== 'arbeit'}>
+            <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId}
+              initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
+          </div>
+          <div hidden={tab !== 'dateien'}><ProjectFiles key={workingProject} projectId={workingProject ?? projectId} /></div>
+          {tab === 'issues' && <section className="panel"><h2>Issues</h2><p>Die GitHub-Issue-Verwaltung folgt im nächsten Schritt.</p></section>}
+          {tab === 'git' && <>
+            <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />
+            <ProjectGitHub key={workspaceId ?? projectId} projectId={projectId} workspaceId={workspaceId} />
+          </>}
+          {tab === 'profile' && <ProjectToolchain projectId={projectId} />}
+          {tab === 'regeln' && <ProjectRules projectId={projectId} />}
+          {tab === 'deployment' && <ProjectDeployment projectId={projectId} />}
+          {tab === 'vorschau' && <ProjectPreview key={workingProject} projectId={workingProject ?? projectId} />}
+          {tab === 'terminal' && <ProjectTerminal key={workingProject} projectId={workingProject ?? projectId} />}
         </>
       )}
     </div>

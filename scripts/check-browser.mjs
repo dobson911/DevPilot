@@ -70,6 +70,8 @@ try {
   await writeFile(join(publicFolder, 'app.js'), 'document.body.dataset.loaded = "yes"')
 
   await page.reload()
+  const projectTabs = page.getByRole('navigation', { name: 'Projektbereiche' })
+  await projectTabs.getByRole('link', { name: 'Dateien' }).tap()
   const files = page.getByRole('region', { name: 'Projektdateien' })
   const preview = page.getByRole('region', { name: 'Textvorschau' })
   await files.getByRole('button', { name: 'public', exact: true }).tap()
@@ -88,11 +90,15 @@ try {
   await preview.getByText('Datei gespeichert.').waitFor()
 
   const runs = page.getByRole('region', { name: 'Live-Ausgabe' })
+  const tools = page.getByRole('navigation', { name: 'Projektwerkzeuge' })
+  await page.getByText('Projektwerkzeuge', { exact: true }).tap()
+  await tools.getByRole('link', { name: 'Projektregeln' }).tap()
   await page.getByText('Projektregeln für KI-Agenten', { exact: true }).tap()
   await page.getByLabel('Projektvorgaben').fill('Browser fixture guidance')
   await page.getByLabel('Abnahmekriterien').fill('Browser fixture criteria')
   await page.getByRole('button', { name: 'Projektregeln speichern' }).tap()
   await page.getByText('Projektregeln gespeichert.').waitFor()
+  await projectTabs.getByRole('link', { name: 'Arbeit' }).tap()
   await runs.getByText('Schnellaktionen konfigurieren', { exact: true }).tap()
   await runs.getByRole('textbox', { name: 'Build', exact: true }).fill('npm\nrun\nbuild')
   await runs.getByRole('button', { name: 'Schnellaktionen speichern' }).tap()
@@ -131,6 +137,8 @@ try {
   await page.reload()
   await runs.getByText('Live-Ausgabe geprüft.').waitFor()
 
+  await page.getByText('Projektwerkzeuge', { exact: true }).tap()
+  await tools.getByRole('link', { name: 'Vorschau' }).tap()
   const site = page.getByRole('region', { name: 'Vorschau', exact: true })
   await site.getByRole('button', { name: 'Vorschau starten' }).tap()
   await site.getByRole('button', { name: 'Vorschau freigeben' }).tap()
@@ -151,12 +159,21 @@ try {
   } finally {
     fixture.close()
   }
-  await sessionSelect.selectOption(troubleshooting)
-  await navigation.getByRole('link', { name: 'Dashboard', exact: true }).tap()
+  await navigation.getByRole('link', { name: 'Sessions', exact: true }).tap()
+  await page.getByRole('link', { name: 'Browser-Abnahme · Fehlersuche' }).tap()
+  await sessionSelect.locator('option', { hasText: 'Fehlersuche' }).waitFor({ state: 'attached' })
+  assert.equal(await sessionSelect.inputValue(), troubleshooting)
+  await navigation.getByRole('link', { name: 'Start', exact: true }).tap()
   await page.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
   await runs.getByRole('button', { name: 'Wiederherstellen' }).waitFor()
   assert.match(page.url(), /\/laeufe\/dashboard-fixture/)
   assert.equal(await sessionSelect.inputValue(), dashboardSession)
+
+  await page.setViewportSize({ width: 390, height: 800 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  await projectTabs.getByRole('link', { name: 'Git', exact: true }).tap()
+  await page.goBack()
+  await runs.getByRole('heading', { name: 'Live-Ausgabe' }).waitFor()
 
   console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
 } catch (error) {

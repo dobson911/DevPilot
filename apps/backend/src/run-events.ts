@@ -231,6 +231,11 @@ export function registerRunEvents(
     return { run: run ? { ...run, canCancel: run.status === 'queued' || activeAgent?.run.id === run.id, ...findLink.get(run.id), ...findCheck.get(run.id), ...findWorkspace.get(run.id), ...verificationSource.get(run.id) } : null }
   })
 
+  app.get('/api/conversations', async () => ({ sessions: db.prepare(`
+    SELECT id, project_id AS projectId, title, updated_at AS updatedAt, archived_at AS archivedAt
+      FROM conversations ORDER BY archived_at IS NOT NULL, updated_at DESC, id LIMIT 200
+  `).all().filter(session => projectExists(String(session.projectId))) }))
+
   app.get('/api/runs', async () => ({ runs: dashboardRuns.all().filter(run => projectExists(String(run.projectId))) }))
 
   app.get<{ Params: { id: string; runId: string } }>('/api/projects/:id/runs/:runId', async (request, reply) => {

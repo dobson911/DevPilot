@@ -30,7 +30,7 @@
   z-index: 2;
   inset: auto 0 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   min-height: var(--nav-height);
   padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
@@ -245,3 +245,9 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 .chat-messages { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .chat-messages li { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .chat-messages p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.project-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.project-tabs a { border: 1px solid var(--border, #364059); border-radius: 8px; padding: 9px 12px; text-decoration: none; }
+.project-tabs a[aria-current='page'] { border-color: var(--accent); color: var(--accent); }
+.project-tools summary { cursor: pointer; padding: 8px 0; }
+.project-view [hidden] { display: none; }
