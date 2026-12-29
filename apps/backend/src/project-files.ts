@@ -21,6 +21,12 @@ function isInside(root: string, target: string) {
   return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`)
 }
 
+function isSensitiveName(name: string) {
+  return /^(?:\.git|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.pypirc|\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/iu.test(name)
+    || /\.(?:pem|key|p12|pfx)$/iu.test(name)
+    || name.toLowerCase().startsWith('.devpilot-save-')
+}
+
 function pathSegments(path: string) {
   const segments = path === '' ? [] : path.split('/')
   for (const segment of segments) {
@@ -28,7 +34,7 @@ function pathSegments(path: string) {
       /[<>:"|?*]|[. ]$/u.test(segment)
       || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(segment)
     )
-    if (!segment || segment === '.' || segment === '..' || segment.toLowerCase() === '.git' || /[\\\u0000-\u001f\u007f]/u.test(segment) || invalidWindowsName) {
+    if (!segment || segment === '.' || segment === '..' || isSensitiveName(segment) || /[\\\u0000-\u001f\u007f]/u.test(segment) || invalidWindowsName) {
       denied()
     }
   }
@@ -58,7 +64,7 @@ export async function listProjectFiles(projectsDirectory: string, projectId: str
   let truncated = false
 
   for await (const entry of directory) {
-    if ((!entry.isDirectory() && !entry.isFile()) || entry.name.startsWith('.devpilot-save-') || entry.name.toLowerCase() === '.git') continue
+    if ((!entry.isDirectory() && !entry.isFile()) || isSensitiveName(entry.name)) continue
     if (entries.length === directoryLimit) {
       truncated = true
       break

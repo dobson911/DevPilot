@@ -119,6 +119,7 @@ function TextEditor({
   const [message, setMessage] = useState('')
   const [conflict, setConflict] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [comparison, setComparison] = useState<TextDocument>()
 
   async function save() {
     if (saving || conflict || draft === document.text) return
@@ -137,7 +138,12 @@ function TextEditor({
       })
       const result = await response.json()
       if (!response.ok) {
-        setConflict(response.status === 409 && result.code === 'FILE_CHANGED')
+        const changed = response.status === 409 && result.code === 'FILE_CHANGED'
+        setConflict(changed)
+        if (changed) {
+          const latest = await fetch(`/api/projects/${projectId}/file?${query}`, { cache: 'no-store' })
+          if (latest.ok) setComparison(await latest.json() as TextDocument)
+        }
         setFailed(true)
         setMessage(result.message ?? 'Die Datei konnte nicht gespeichert werden.')
         return
@@ -157,6 +163,13 @@ function TextEditor({
   return (
     <>
       {message && <p role={failed ? 'alert' : 'status'}>{message}</p>}
+      {comparison && <details>
+        <summary>Entwurf mit aktueller Datei vergleichen</summary>
+        <h4>Aktuelle Datei</h4>
+        <pre className="text-preview">{comparison.text}</pre>
+        <h4>Dein Entwurf</h4>
+        <pre className="text-preview">{draft}</pre>
+      </details>}
       {editing ? (
         <form className="project-form" onSubmit={event => {
           event.preventDefault()
@@ -211,16 +224,30 @@ function TextPreview({ projectId, file }: { projectId: string; file: FileSelecti
 
 export default function ProjectFiles({ projectId }: { projectId: string }) {
   const [selected, setSelected] = useState<FileSelection>()
+  const [openFiles, setOpenFiles] = useState<FileSelection[]>([])
+
+  function openFile(file: FileSelection) {
+    setOpenFiles(previous => previous.some(entry => entry.path === file.path) ? previous : [...previous, file])
+    setSelected(file)
+  }
 
   return (
     <div className="project-files">
       <section className="panel" aria-labelledby="file-tree-heading">
         <h2 id="file-tree-heading">Projektdateien</h2>
-        <Directory projectId={projectId} path="" selectedPath={selected?.path} onSelect={setSelected} />
+        <Directory projectId={projectId} path="" selectedPath={selected?.path} onSelect={openFile} />
       </section>
       <section className="panel" aria-labelledby="file-preview-heading">
         <h2 id="file-preview-heading">Textvorschau</h2>
-        {selected ? <TextPreview key={selected.path} file={selected} projectId={projectId} />
+        {openFiles.length > 0 && <nav aria-label="Offene Dateien" className="editor-actions">
+          {openFiles.map(file => <button key={file.path} className="action" type="button"
+            aria-pressed={selected?.path === file.path} title={file.path} onClick={() => setSelected(file)}>
+            {file.path}
+          </button>)}
+        </nav>}
+        {selected ? openFiles.map(file => <div key={file.path} hidden={file.path !== selected.path}>
+          <TextPreview file={file} projectId={projectId} />
+        </div>)
           : <p>Wähle eine Textdatei aus.</p>}
       </section>
     </div>
