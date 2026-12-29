@@ -1,4 +1,7 @@
+import { lazy, Suspense } from 'react'
 import { useEffect, useState } from 'react'
+
+const CodeEditor = lazy(() => import('./CodeEditor'))
 
 type Entry = { name: string; kind: 'directory' | 'file' }
 type DirectoryContents = { entries: Entry[]; truncated: boolean }
@@ -159,9 +162,9 @@ function TextEditor({
           event.preventDefault()
           void save()
         }}>
-          <label htmlFor="file-draft">Dateiinhalt</label>
-          <textarea id="file-draft" className="file-draft" rows={10} value={draft} disabled={saving}
-            onChange={event => setDraft(event.target.value)} />
+          <Suspense fallback={<p role="status">Editor wird geladen …</p>}>
+            <CodeEditor initial={draft} disabled={saving} onChange={setDraft} />
+          </Suspense>
           <div className="editor-actions">
             <button type="submit" className="action" disabled={saving || conflict || draft === document.text}>Speichern</button>
             {conflict ? <button type="button" className="action" onClick={reload}>Entwurf verwerfen und neu laden</button>
