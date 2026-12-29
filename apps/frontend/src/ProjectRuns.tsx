@@ -158,12 +158,12 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   async function start(kind: 'agent' | 'demo' | 'build' | 'test' | 'lint') {
     if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
     if (kind === 'agent' && dirty) {
-      setError('Speichere oder verwirf deine Dateientw?rfe vor dem Agentenstart.')
+      setError('Speichere oder verwirf deine Dateientwürfe vor dem Agentenstart.')
       return
     }
-    const agentPrompt = codeContext ? draft + '\n\nAusgew?hlter Code-Kontext:\n' + codeContext : draft
+    const agentPrompt = codeContext ? draft + '\n\nAusgewählter Code-Kontext:\n' + codeContext : draft
     if (kind === 'agent' && agentPrompt.length > 16000) {
-      setError('Aufgabe und Code-Kontext d?rfen zusammen maximal 16.000 Zeichen enthalten.')
+      setError('Aufgabe und Code-Kontext dürfen zusammen maximal 16.000 Zeichen enthalten.')
       return
     }
     const controller = new AbortController()
@@ -224,7 +224,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === 'codex' ? 'Codex' : agent.id === 'claude' ? 'Claude Code' : agent.id}</option>)}
           </select>
           {codeContext && <details open>
-            <summary>Code-Kontext f?r diesen Lauf</summary>
+            <summary>Code-Kontext für diesen Lauf</summary>
             <pre className="text-preview">{codeContext}</pre>
             <button type="button" className="action" onClick={clearContext}>Kontext entfernen</button>
           </details>}

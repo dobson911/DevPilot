@@ -424,10 +424,10 @@ app.post<ProjectFileRequest & { Body: {
   if (!workspaceExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
   if ((operation !== 'create' && !version) || (operation === 'rename' && !destination) ||
       (operation === 'delete' && confirmed !== true)) {
-    return reply.code(400).send({ message: 'Dateioperation ben?tigt Dateiversion, Ziel oder Best?tigung.' })
+    return reply.code(400).send({ message: 'Dateioperation benötigt Dateiversion, Ziel oder Bestätigung.' })
   }
   const release = acquireProject(id)
-  if (!release) return reply.code(409).send({ code: 'WORKSPACE_BUSY', message: 'Im Projekt l?uft bereits eine ?nderung.' })
+  if (!release) return reply.code(409).send({ code: 'WORKSPACE_BUSY', message: 'Im Projekt läuft bereits eine Änderung.' })
   try {
     return await changeProjectFile(workspaceBase(id), id, request.query.path ?? '', operation, version, destination)
   } catch (error) {
@@ -435,7 +435,7 @@ app.post<ProjectFileRequest & { Body: {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'EEXIST') return reply.code(409).send({ message: 'Die Zieldatei existiert bereits.' })
     if (code === 'ENOENT' || code === 'ENOTDIR') return reply.code(404).send({ message: 'Projektpfad nicht gefunden.' })
-    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') return reply.code(403).send({ message: 'Projektpfad ist gesch?tzt.' })
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') return reply.code(403).send({ message: 'Projektpfad ist geschützt.' })
     throw error
   } finally {
     release()

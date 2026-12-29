@@ -204,7 +204,7 @@ function TextEditor({
             setEditing(true)
           }}>Datei bearbeiten</button>
           <button type="button" className="action" onClick={() => onOperation('rename', document.version)}>Umbenennen</button>
-          <button type="button" className="action" onClick={() => onOperation('delete', document.version)}>L?schen</button>
+          <button type="button" className="action" onClick={() => onOperation('delete', document.version)}>Löschen</button>
         </>
       )}
     </>
@@ -274,7 +274,7 @@ export default function ProjectFiles({ projectId, onContext, onDirty }: { projec
   async function change(operation: 'create' | 'rename' | 'delete', path: string, version?: string) {
     const destination = operation === 'rename' ? window.prompt('Neuer relativer Dateipfad', path)?.trim() : undefined
     if (operation === 'rename' && (!destination || destination === path)) return
-    if (operation === 'delete' && !window.confirm(path + ' dauerhaft l?schen?')) return
+    if (operation === 'delete' && !window.confirm(path + ' dauerhaft löschen?')) return
     setBusy(true)
     setMessage('')
     try {
@@ -326,7 +326,7 @@ export default function ProjectFiles({ projectId, onContext, onDirty }: { projec
         <h2 id="file-preview-heading">Textvorschau</h2>
         {context && <section aria-label="Code-Kontext">
           <pre className="text-preview">{context}</pre>
-          <button className="action" type="button" onClick={() => { onContext(context); setContext('') }}>Kontext ?bernehmen</button>
+          <button className="action" type="button" onClick={() => { onContext(context); setContext('') }}>Kontext übernehmen</button>
           <button className="action" type="button" onClick={() => setContext('')}>Verwerfen</button>
         </section>}
         {openFiles.length > 0 && <nav aria-label="Offene Dateien" className="editor-actions">

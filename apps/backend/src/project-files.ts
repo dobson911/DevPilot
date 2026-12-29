@@ -196,12 +196,12 @@ export async function changeProjectFile(
   const source = await resolveProjectPath(base, id, path)
   const before = await lstat(source)
   const current = await readProjectText(base, id, path)
-  if (current.version !== version) throw new ProjectFileError(409, 'Dateiversion hat sich ge?ndert.')
+  if (current.version !== version) throw new ProjectFileError(409, 'Dateiversion hat sich geändert.')
   const target = operation === 'rename' ? await targetPath(destination ?? '') : undefined
   const after = await lstat(source)
   if (after.dev !== before.dev || after.ino !== before.ino || after.ctimeMs !== before.ctimeMs ||
       await resolveProjectPath(base, id, path) !== source) {
-    throw new ProjectFileError(409, 'Dateiversion hat sich ge?ndert.')
+    throw new ProjectFileError(409, 'Dateiversion hat sich geändert.')
   }
   if (target) {
     await link(source, target)
