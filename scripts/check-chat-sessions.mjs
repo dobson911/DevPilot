@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import Fastify from 'fastify'
+import { createProjectLocks } from '../apps/backend/dist/project-locks.js'
+import { registerProjectFiles } from '../apps/backend/dist/project-file-routes.js'
 import { registerRunEvents } from '../apps/backend/dist/run-events.js'
 
 const data = await mkdtemp(join(tmpdir(), 'devpilot-sessions-'))
@@ -47,7 +49,9 @@ const agent = {
 }
 function open() {
   const app = Fastify()
-  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, undefined, async () => snapshot, async (id, name, signal, log) => {
+  const acquire = createProjectLocks()
+  registerProjectFiles(app, id => id === 'alpha', () => data, acquire)
+  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, acquire, async () => snapshot, async (id, name, signal, log) => {
     log(id + ' ' + name)
     if (name === 'lint') {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
@@ -197,6 +201,53 @@ try {
   assert.equal(prompts.some(prompt => prompt.endsWith('Discarded queue item')), false)
 
   console.log('PASS: session migration, persistence, context isolation, project ownership, archive and cancellation')
+  const project = join(data, 'alpha')
+  await mkdir(project)
+  await writeFile(join(project, 'example.txt'), 'original')
+  const file = '/api/projects/alpha/file?path=example.txt'
+  const { version } = await request('GET', file, 200)
+  const locked = await start('legacy', 'wait for cancellation')
+  await request('PUT', file, 409, { text: 'blocked', version })
+  const operation = '/api/projects/alpha/file-operation?path=extra.txt'
+  assert.equal((await request('POST', operation, 409, { operation: 'create' })).code, 'WORKSPACE_BUSY')
+  await request('POST', runs + '/' + locked.id + '/cancel', 202)
+  await waitForStatus('cancelled')
+  await request('PUT', file, 200, { text: 'unlocked', version })
+
+  if (process.platform === 'linux') {
+    const folder = join(project, 'folder')
+    const staged = join(project, 'staged')
+    const outside = join(data, 'outside')
+    await mkdir(folder)
+    await mkdir(outside)
+    await writeFile(join(folder, 'example.txt'), 'inside')
+    await writeFile(join(outside, 'example.txt'), 'outside')
+    const nested = '/api/projects/alpha/file?path=folder%2Fexample.txt'
+    const { version: inside } = await request('GET', nested, 200)
+    async function swap() {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await rename(folder, staged)
+        await symlink(outside, folder, 'dir')
+        await unlink(folder)
+        await rename(staged, folder)
+      }
+    }
+    await Promise.all([
+      swap(),
+      (async () => {
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const read = await app.inject({ method: 'GET', url: nested })
+          assert.ok([200, 403, 404].includes(read.statusCode), read.body)
+          if (read.statusCode === 200) assert.equal(read.json().text, 'inside')
+          const write = await app.inject({ method: 'PUT', url: nested, payload: { text: 'inside', version: inside } })
+          assert.ok([200, 403, 404, 409].includes(write.statusCode), write.body)
+        }
+      })(),
+    ])
+    const outsideText = await readFile(join(outside, 'example.txt'), 'utf8')
+    assert.equal(outsideText, 'outside')
+  }
+
 } finally {
   await app?.close()
   await rm(data, { recursive: true, force: true })

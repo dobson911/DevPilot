@@ -176,7 +176,7 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 .project-list time { color: var(--muted); font-size: 0.875rem; }
 .project-detail h3 { margin: 0 0 4px; overflow-wrap: anywhere; }
 
-.project-files { display: grid; gap: 12px; }
+.project-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .project-files .panel { min-width: 0; }
 .project-files h3 { margin: 0; overflow-wrap: anywhere; }
 .file-tree { margin: 0; padding: 0; list-style: none; }
@@ -235,7 +235,7 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 
 .preview-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
 
-.file-draft { font-family: ui-monospace, monospace; resize: vertical; }
+.file-draft { font-family: ui-monospace, monospace; min-width: 0; max-width: 100%; }
 .editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .git-changes { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }

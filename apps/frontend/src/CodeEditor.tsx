@@ -49,7 +49,7 @@ export default function CodeEditor({ initial, disabled, onChange, path, onContex
       state: EditorState.create({
         doc: initialText.current,
         extensions: [
-          language(path), syntaxHighlighting(defaultHighlightStyle), lineNumbers(), history(), search({ top: true }),
+          language(path), syntaxHighlighting(defaultHighlightStyle), EditorView.lineWrapping, lineNumbers(), history(), search({ top: true }),
           keymap.of([...searchKeymap, ...historyKeymap, ...defaultKeymap]),
           editable.current.of([EditorView.editable.of(false), EditorState.readOnly.of(true)]),
           EditorView.contentAttributes.of({ 'aria-label': 'Dateiinhalt', spellcheck: 'false' }),

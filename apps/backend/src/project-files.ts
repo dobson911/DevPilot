@@ -49,36 +49,80 @@ async function resolveProjectPath(projectsDirectory: string, projectId: string, 
 
   for (const segment of ['', ...segments]) {
     target = join(target, segment)
-    if ((await lstat(target)).isSymbolicLink()) denied()
-  }
-
-  const canonical = await realpath(target)
-  if (!isInside(base, root) || !isInside(root, canonical)) denied()
-  return canonical
-}
-
-export async function listProjectFiles(projectsDirectory: string, projectId: string, path: string) {
-  const target = await resolveProjectPath(projectsDirectory, projectId, path)
-  const entries: { name: string; kind: 'directory' | 'file' }[] = []
-  const directory = await opendir(target)
-  let truncated = false
-
-  for await (const entry of directory) {
-    if ((!entry.isDirectory() && !entry.isFile()) || isSensitiveName(entry.name)) continue
-    if (entries.length === directoryLimit) {
-      truncated = true
-      break
+      if ((await lstat(target)).isSymbolicLink()) denied()
     }
-    entries.push({ name: entry.name, kind: entry.isDirectory() ? 'directory' : 'file' })
+
+    const canonical = await realpath(target)
+    if (!isInside(base, root) || !isInside(root, canonical)) denied()
+    return canonical
   }
 
-  entries.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, 'de'))
-  return { entries, truncated }
+  // Linux pins each ancestor before opening the next component. A replaced
+  // ancestor cannot redirect the operation through a symlink.
+  async function withProjectPath<T>(
+    base: string, id: string, path: string, operation: (target: string) => Promise<T>,
+  ) {
+    const segments = pathSegments(path)
+    if (process.platform !== 'linux') {
+      const name = segments.pop()
+      const parent = await resolveProjectPath(base, id, segments.join('/'))
+      return operation(name ? join(parent, name) : parent)
+    }
+
+    if (pathSegments(id).length !== 1) denied()
+    const name = segments.pop()
+    const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+    let directory = await open(await realpath(base), flags)
+    try {
+      for (const component of [id, ...segments]) {
+        const candidate = '/proc/self/fd/' + directory.fd + '/' + component
+        if ((await lstat(candidate)).isSymbolicLink()) denied()
+        const next = await open(candidate, flags)
+        const previous = directory
+        directory = next
+        await previous.close()
+      }
+      const root = '/proc/self/fd/' + directory.fd
+      return await operation(name ? root + '/' + name : root + '/.')
+    } finally {
+      await directory.close()
+    }
+  }
+
+  export async function listProjectFiles(projectsDirectory: string, projectId: string, path: string) {
+    return withProjectPath(projectsDirectory, projectId, path, async target => {
+    if ((await lstat(target)).isSymbolicLink()) denied()
+    const directoryHandle = process.platform === 'linux'
+      ? await open(target, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) : undefined
+    try {
+    const entries: { name: string; kind: 'directory' | 'file' }[] = []
+    const directory = await opendir(directoryHandle ? '/proc/self/fd/' + directoryHandle.fd : target)
+    let truncated = false
+
+    for await (const entry of directory) {
+      if ((!entry.isDirectory() && !entry.isFile()) || isSensitiveName(entry.name)) continue
+      if (entries.length === directoryLimit) {
+        truncated = true
+        break
+      }
+      entries.push({ name: entry.name, kind: entry.isDirectory() ? 'directory' : 'file' })
+    }
+
+    entries.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, 'de'))
+    return { entries, truncated }
+    } finally {
+      await directoryHandle?.close()
+    }
+  })
 }
 
 export async function readProjectBytes(projectsDirectory: string, projectId: string, path: string, byteLimit: number) {
-  const target = await resolveProjectPath(projectsDirectory, projectId, path)
+  return withProjectPath(projectsDirectory, projectId, path, target => readBytes(target, byteLimit))
+}
+
+async function readBytes(target: string, byteLimit: number) {
   const before = await lstat(target)
+  if (before.isSymbolicLink()) denied()
   if (!before.isFile()) throw new ProjectFileError(400, 'Wähle eine reguläre Datei aus.')
   if (before.nlink !== 1) denied()
 
@@ -87,7 +131,6 @@ export async function readProjectBytes(projectsDirectory: string, projectId: str
   try {
     const metadata = await file.stat()
     if (!metadata.isFile() || metadata.nlink !== 1 || metadata.dev !== before.dev || metadata.ino !== before.ino) denied()
-    if (await resolveProjectPath(projectsDirectory, projectId, path) !== target) denied()
     if (metadata.size > byteLimit) throw new ProjectFileError(413, 'Die Datei überschreitet das Größenlimit.')
 
     const buffer = Buffer.alloc(Math.min(byteLimit, metadata.size) + 1)
@@ -106,7 +149,11 @@ export async function readProjectBytes(projectsDirectory: string, projectId: str
 }
 
 export async function readProjectText(projectsDirectory: string, projectId: string, path: string) {
-  const buffer = await readProjectBytes(projectsDirectory, projectId, path, previewLimit)
+  return withProjectPath(projectsDirectory, projectId, path, readText)
+}
+
+async function readText(target: string) {
+  const buffer = await readBytes(target, previewLimit)
   let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
@@ -126,93 +173,88 @@ function versionOf(bytes: Buffer) {
 export async function writeProjectText(
   projectsDirectory: string, projectId: string, path: string, text: string, expectedVersion: string,
 ) {
-  const target = await resolveProjectPath(projectsDirectory, projectId, path)
-  const current = await readProjectText(projectsDirectory, projectId, path)
-  const conflict = () => new ProjectFileError(409, 'Die Datei wurde geändert. Lade sie neu, bevor du speicherst.')
-  if (current.version !== expectedVersion) throw conflict()
-  const original = await lstat(target)
-  const bytes = Buffer.from(text, 'utf8')
-  if (bytes.length > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
-  if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) throw new ProjectFileError(415, 'Speichere gültigen Text.')
+  return withProjectPath(projectsDirectory, projectId, path, async target => {
+    const current = await readText(target)
+    const conflict = () => new ProjectFileError(409, 'Die Datei wurde geändert. Lade sie neu, bevor du speicherst.')
+    if (current.version !== expectedVersion) throw conflict()
+    const original = await lstat(target)
+    const bytes = Buffer.from(text, 'utf8')
+    if (bytes.length > previewLimit) throw new ProjectFileError(413, 'Die Datei ist größer als 256 KiB.')
+    if (/[\u0000-\u0008\u000e-\u001f]/u.test(text)) throw new ProjectFileError(415, 'Speichere gültigen Text.')
 
-  const temporary = join(dirname(target), `.devpilot-save-${randomUUID()}`)
-  let created = false
-  let replaced = false
-  try {
-    const file = await open(temporary, 'wx', original.mode & 0o777)
-    created = true
+    const temporary = join(dirname(target), `.devpilot-save-${randomUUID()}`)
+    let created = false
+    let replaced = false
     try {
-      if (process.platform !== 'win32') {
-        await file.chown(original.uid, original.gid)
-        await file.chmod(original.mode & 0o777)
+      const file = await open(temporary, 'wx', original.mode & 0o777)
+      created = true
+      try {
+        if (process.platform !== 'win32') {
+          await file.chown(original.uid, original.gid)
+          await file.chmod(original.mode & 0o777)
+        }
+        await file.writeFile(bytes)
+        await file.sync()
+      } finally {
+        await file.close()
       }
-      await file.writeFile(bytes)
-      await file.sync()
-    } finally {
-      await file.close()
-    }
 
-    const latest = await readProjectText(projectsDirectory, projectId, path)
-    const metadata = await lstat(target)
-    if (latest.version !== expectedVersion || metadata.ino !== original.ino || metadata.dev !== original.dev ||
-        await resolveProjectPath(projectsDirectory, projectId, path) !== target) throw conflict()
-    await rename(temporary, target)
-    replaced = true
-    return { text, version: versionOf(bytes) }
-  } finally {
-    if (created && !replaced) await unlink(temporary)
-  }
+      const latest = await readText(target)
+      const metadata = await lstat(target)
+      if (latest.version !== expectedVersion || metadata.ino !== original.ino || metadata.dev !== original.dev) throw conflict()
+      await rename(temporary, target)
+      replaced = true
+      return { text, version: versionOf(bytes) }
+    } finally {
+      if (created && !replaced) await unlink(temporary)
+    }
+  })
 }
 
 export async function changeProjectFile(
   base: string, id: string, path: string, operation: 'create' | 'rename' | 'delete',
   version?: string, destination?: string,
 ) {
-  function targetPath(input: string) {
-    const segments = pathSegments(input)
-    const name = segments.pop()
-    if (!name) denied()
-    return resolveProjectPath(base, id, segments.join('/')).then(parent => join(parent, name))
-  }
-
-  if (operation === 'create') {
-    const target = await targetPath(path)
-    const owner = await lstat(dirname(target))
-    const file = await open(target, 'wx', 0o644)
-    try {
-      if (process.platform !== 'win32') {
-        const created = await file.stat()
-        if (created.uid !== owner.uid || created.gid !== owner.gid) await file.chown(owner.uid, owner.gid)
+  if (!path) denied()
+  return withProjectPath(base, id, path, async source => {
+    if (operation === 'create') {
+      const owner = await lstat(dirname(source) + '/.')
+      const file = await open(source, 'wx', 0o644)
+      try {
+        if (process.platform !== 'win32') {
+          const created = await file.stat()
+          if (created.uid !== owner.uid || created.gid !== owner.gid) await file.chown(owner.uid, owner.gid)
+        }
+      } catch (error) {
+        await file.close()
+        await unlink(source)
+        throw error
       }
-    } catch (error) {
       await file.close()
-      await unlink(target)
-      throw error
+      return { path }
     }
-    await file.close()
-    return { path }
-  }
 
-  const source = await resolveProjectPath(base, id, path)
-  const before = await lstat(source)
-  const current = await readProjectText(base, id, path)
-  if (current.version !== version) throw new ProjectFileError(409, 'Dateiversion hat sich geändert.')
-  const target = operation === 'rename' ? await targetPath(destination ?? '') : undefined
-  const after = await lstat(source)
-  if (after.dev !== before.dev || after.ino !== before.ino || after.ctimeMs !== before.ctimeMs ||
-      await resolveProjectPath(base, id, path) !== source) {
-    throw new ProjectFileError(409, 'Dateiversion hat sich geändert.')
-  }
-  if (target) {
-    await link(source, target)
-    try {
-      await unlink(source)
-    } catch (error) {
-      await unlink(target)
-      throw error
+    const before = await lstat(source)
+    const current = await readText(source)
+    if (current.version !== version) throw new ProjectFileError(409, 'Dateiversion hat sich geändert.')
+    const after = await lstat(source)
+    if (after.dev !== before.dev || after.ino !== before.ino || after.ctimeMs !== before.ctimeMs) {
+      throw new ProjectFileError(409, 'Dateiversion hat sich geändert.')
     }
-    return { path: destination }
-  }
-  await unlink(source)
-  return { path }
+    if (operation === 'rename') {
+      if (!destination) denied()
+      return withProjectPath(base, id, destination, async target => {
+        await link(source, target)
+        try {
+          await unlink(source)
+        } catch (error) {
+          await unlink(target)
+          throw error
+        }
+        return { path: destination }
+      })
+    }
+    await unlink(source)
+    return { path }
+  })
 }
