@@ -10,6 +10,8 @@ import { openCredentialVault, providers } from './credential-vault.js'
 import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
 import { createCodexAgent } from './codex-agent.js'
+import { createCodexAppServer } from './codex-app-server.js'
+import type { AgentAdapter } from './codex-agent.js'
 import { createClaudeAgent } from './claude-agent.js'
 import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
@@ -92,7 +94,8 @@ const projectIdentity = {
 }
 if (agentNetwork) await assertRootlessDocker()
 const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
-const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
+const codexWorker = process.env.DEVPILOT_CODEX_WORKER
+const agents: AgentAdapter[] = codexWorker ? [createCodexAppServer(codexWorker, id => join(workspaceBase(id), id))] : agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
   { kind: 'codex', network: agentNetwork }, projects.workspace, projects.toolchain))] : []
 if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,

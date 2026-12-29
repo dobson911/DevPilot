@@ -106,7 +106,16 @@ export function registerRunEvents(
       `)
     }
     db.exec('CREATE INDEX IF NOT EXISTS conversations_session_order ON conversations(project_id, archived_at, updated_at DESC)')
-  }])
+  }, db => db.exec(`
+    CREATE TABLE IF NOT EXISTS codex_threads (
+      conversation_id TEXT NOT NULL REFERENCES conversations(id),
+      workspace_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL UNIQUE,
+      PRIMARY KEY (conversation_id, workspace_id)
+    ) STRICT;
+  `)])
+  const readThread = db.prepare('SELECT thread_id AS id FROM codex_threads WHERE conversation_id = ? AND workspace_id = ?')
+  const insertThread = db.prepare('INSERT INTO codex_threads VALUES (?, ?, ?)')
   const listeners = new Map<string, Set<Listener>>()
   const pending = new Set<NodeJS.Timeout>()
   let activeAgent: { run: Run; controller: AbortController; done: Promise<void> } | undefined
@@ -535,6 +544,11 @@ export function registerRunEvents(
         await agent.run({
           projectId: workspaceId ?? id, prompt: instructions + agentPrompt, signal: controller.signal,
           writableDirectories: rules?.writableDirectories,
+          session: {
+            threadId: (readThread.get(conversationId, workspaceId ?? id) as { id: string } | undefined)?.id,
+            currentPrompt: instructions + prompt,
+            saveThread: threadId => { insertThread.run(conversationId, workspaceId ?? id, threadId) },
+          },
           onReply: message => {
             if (!controller.signal.aborted) insertMessage.run(conversationId, 'assistant', message.slice(0, 16000))
           },

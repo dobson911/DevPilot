@@ -3,6 +3,7 @@ import { jsonLines } from './agent-output.js'
 
 export interface AgentRequest {
   projectId: string
+  session?: { threadId?: string; currentPrompt: string; saveThread(id: string): void }
   writableDirectories?: string[]
   prompt: string
   signal: AbortSignal
