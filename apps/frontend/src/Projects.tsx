@@ -11,7 +11,7 @@ import ProjectGitHub, { GitHubImport } from './ProjectGitHub'
 import ProjectGit from './ProjectGit'
 import { projectTabs, projectTools, projectLink, type ProjectTab } from './project-navigation'
 
-type Project = { id: string; name: string; createdAt: string }
+type Project = { id: string; name: string; createdAt: string; repository?: { slug: string; base: string; baseSha?: string } }
 type LoadState = { kind: 'loading' | 'error' | 'missing' } | { kind: 'ready'; projects: Project[] }
 
 function projectDate(project: Project) {
@@ -123,6 +123,9 @@ export default function Projects({ projectId, runId, sessionId, tab }: {
             <div key={project.id} className="project-detail">
               <h3>{project.name}</h3>
               <p>Angelegt am {projectDate(project)}</p>
+              {project.repository && <p>{project.repository.slug} · Basisbranch <strong>{project.repository.base}</strong>
+                {project.repository.baseSha && <> · <code>{project.repository.baseSha.slice(0, 12)}</code></>}
+              </p>}
             </div>
           )) : load.projects.length === 0 ? <p>Es gibt noch keine Projekte.</p> : (
             <ul className="project-list">

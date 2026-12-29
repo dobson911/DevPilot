@@ -9,7 +9,11 @@ const runFile = promisify(execFile)
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,60}$/iu
 const shaPattern = /^[a-f0-9]{40}$/u
 const branchPattern = /^devpilot\/[a-f0-9-]{36}$/u
-type Repository = { slug: string; base: string }
+type Repository = { slug: string; base: string; remoteId?: number; baseSha?: string }
+type Remote = { id: number; full_name: string; default_branch: string; size: number; private: boolean }
+type RemoteBranch = { name: string; commit: { sha: string }; protected: boolean }
+const pageSize = 12
+const pageQuery = { type: 'integer', minimum: 1, maximum: 100 } as const
 type Draft = { number: number; head: { sha: string }; html_url: string }
 
 export function registerGitHub(app: FastifyInstance, options: {
@@ -19,7 +23,7 @@ export function registerGitHub(app: FastifyInstance, options: {
   owner?: { uid: number; gid: number }
   projectExists(id: string): boolean
   repository(id: string): Repository | undefined
-  importProject(slug: string, branch: string, staged: string): { id: string }
+  importProject(slug: string, branch: string, staged: string, origin?: { remoteId: number; baseSha: string }): { id: string }
   acquireProject: AcquireProject
   workspace(id: string): { projectId: string } | undefined
   branch?: (id: string, commit?: string) => Promise<{ branch: string; commit: string; bundle?: string }>
@@ -52,30 +56,90 @@ export function registerGitHub(app: FastifyInstance, options: {
 
   function credential(slug: string) { return allowed.has(slug.toLowerCase()) ? token : undefined }
 
-  async function github<T>(slug: string, path = '', body?: object): Promise<T> {
+  async function remoteRequest(slug: string, path = '', body?: object, method?: string) {
     const secret = credential(slug)
     const result = await fetchGitHub(`https://api.github.com/repos/${slug}${path}`, {
-      redirect: 'error', signal: AbortSignal.timeout(10000), method: body ? 'POST' : 'GET',
+      redirect: 'error', signal: AbortSignal.timeout(10000), method: method ?? (body ? 'POST' : 'GET'),
       headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
         'User-Agent': 'DevPilot', ...(secret ? { Authorization: 'Bearer ' + secret } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     })
     if (!result.ok) throw new Error('GitHub antwortete mit HTTP ' + result.status + '.')
-    return await result.json() as T
+    return result
   }
 
-  app.post<{ Body: { repo: string } }>('/api/github/import', {
+  async function github<T>(slug: string, path = '', body?: object, method?: string): Promise<T> {
+    return await (await remoteRequest(slug, path, body, method)).json() as T
+  }
+
+  function validSlug(slug: string) { return slugPattern.test(slug) && !/\/\.{1,2}$/u.test(slug) }
+
+  async function remoteMetadata(slug: string) {
+    const data = await github<Remote>(slug)
+    if (!Number.isSafeInteger(data.id) || data.id <= 0 || !validSlug(data.full_name ?? '') ||
+      data.full_name.toLowerCase() !== slug.toLowerCase() || !Number.isSafeInteger(data.size) ||
+      typeof data.default_branch !== 'string' || typeof data.private !== 'boolean') {
+      throw new Error('GitHub-Repository konnte nicht eindeutig zugeordnet werden.')
+    }
+    return data
+  }
+
+  app.get<{ Querystring: { page?: number; search?: string } }>('/api/github/repositories', {
+    schema: { querystring: { type: 'object', properties: {
+      page: pageQuery, search: { type: 'string', maxLength: 100 },
+    } } },
+  }, async (request, reply) => {
+    const page = request.query.page ?? 1
+    const search = request.query.search?.trim().toLowerCase() ?? ''
+    const available = [...allowed].filter(slug => validSlug(slug) && slug.includes(search)).sort()
+    const pageSlugs = available.slice((page - 1) * pageSize, page * pageSize)
+    const result = await Promise.allSettled(pageSlugs.map(slug => remoteMetadata(slug)))
+    const repositories = result.flatMap(item => item.status === 'fulfilled'
+      ? [{ id: item.value.id, slug: item.value.full_name, defaultBranch: item.value.default_branch, private: item.value.private }] : [])
+    if (pageSlugs.length && !repositories.length) {
+      return reply.code(502).send({ message: 'Freigegebene GitHub-Repositories sind momentan nicht erreichbar.' })
+    }
+    return { repositories, hasNext: page * pageSize < available.length, unavailable: pageSlugs.length - repositories.length }
+  })
+
+  app.get<{ Params: { owner: string; repo: string }; Querystring: { page?: number } }>(
+    '/api/github/repositories/:owner/:repo/branches', { schema: { querystring: { type: 'object', properties: { page: pageQuery } } } },
+    async (request, reply) => {
+      const slug = request.params.owner + '/' + request.params.repo
+      if (!validSlug(slug)) return reply.code(400).send({ message: 'Gib owner/repository an.' })
+      try {
+        const repository = await remoteMetadata(slug)
+        const branchResponse = await remoteRequest(slug, '/branches?per_page=30&page=' + (request.query.page ?? 1))
+        const data = await branchResponse.json() as RemoteBranch[]
+        const branches = data.filter(branch => typeof branch.name === 'string' && shaPattern.test(branch.commit?.sha))
+          .map(branch => ({ name: branch.name, sha: branch.commit.sha, protected: branch.protected === true }))
+        return { id: repository.id, defaultBranch: repository.default_branch, branches,
+          hasNext: /rel="next"/u.test(branchResponse.headers.get('link') ?? '') }
+      } catch {
+        return reply.code(502).send({ message: 'GitHub-Branches konnten nicht geladen werden.' })
+      }
+    },
+  )
+
+  app.post<{ Body: { repo: string; branch?: string; sha?: string; remoteId?: number } }>('/api/github/import', {
     schema: { body: { type: 'object', additionalProperties: false, required: ['repo'],
-      properties: { repo: { type: 'string', maxLength: 100 } } } },
+      properties: { repo: { type: 'string', maxLength: 100 }, branch: { type: 'string', minLength: 1, maxLength: 255 },
+        sha: { type: 'string', pattern: '^[a-f0-9]{40}$' }, remoteId: { type: 'integer', minimum: 1 } } } },
   }, async (request, reply) => {
     const slug = request.body.repo.trim()
-    if (!slugPattern.test(slug) || /\/\.{1,2}$/u.test(slug)) return reply.code(400).send({ message: 'Gib owner/repository an.' })
+    if (!validSlug(slug)) return reply.code(400).send({ message: 'Gib owner/repository an.' })
+    const { branch: selected, sha, remoteId } = request.body
+    if ((selected || sha || remoteId) && (!selected || !sha || !remoteId || selected.startsWith('-') || /[\s\u0000-\u001f]/u.test(selected))) {
+      return reply.code(400).send({ message: 'Die Branch-Auswahl ist ungültig oder unvollständig.' })
+    }
     if (importActive) return reply.code(409).send({ message: 'Es läuft bereits ein Import.' })
     importActive = true
     let temp: string | undefined
     try {
-      const repository = await github<{ size: number; default_branch: string }>(slug)
+      const repository = await remoteMetadata(slug)
+      if (remoteId && remoteId !== repository.id) return reply.code(409).send({ message: 'Das GitHub-Repository hat sich geändert.' })
+      const branch = selected ?? repository.default_branch
       if (!Number.isSafeInteger(repository.size) || repository.size > 20000 || !repository.default_branch) {
         return reply.code(422).send({ message: 'Dieses Repository überschreitet das Importlimit oder ist leer.' })
       }
@@ -83,16 +147,26 @@ export function registerGitHub(app: FastifyInstance, options: {
       if (options.owner) await chown(temp, options.owner.uid, options.owner.gid)
       await mkdir(join(temp, 'template'))
       await runGit(temp, ['clone', '--no-checkout', '--no-recurse-submodules', '--template=' + join(temp, 'template'),
-        '--', `https://github.com/${slug}.git`, 'repo'], credential(slug), options.owner)
-      const tree = await runGit(join(temp, 'repo'), ['ls-tree', '-r', '-l', 'HEAD'], undefined, options.owner)
+        '--branch=' + branch, '--', `https://github.com/${slug}.git`, 'repo'], credential(slug), options.owner)
+      const checkout = join(temp, 'repo')
+      const baseSha = await runGit(checkout, ['rev-parse', 'HEAD'], undefined, options.owner)
+      if (!shaPattern.test(baseSha) || (sha && sha !== baseSha)) {
+        reply.code(409)
+        return { message: 'Der Branch hat sich geändert. Lade die Branch-Auswahl erneut.' }
+      }
+      const tree = await runGit(checkout, ['ls-tree', '-r', '-l', 'HEAD'], undefined, options.owner)
       const size = tree.split('\n').reduce((sum, line) => sum + Number(/^\d+ blob [a-f0-9]+\s+(\d+)/u.exec(line)?.[1] ?? 0), 0)
-      if (size > 32 * 1024 * 1024) return reply.code(422).send({ message: 'Der Arbeitsbaum überschreitet das Importlimit.' })
+      if (size > 32 * 1024 * 1024) {
+        reply.code(422)
+        return { message: 'Der Arbeitsbaum überschreitet das Importlimit.' }
+      }
       await runGit(join(temp, 'repo'), ['checkout', '--force'], undefined, options.owner)
       reply.code(201)
-      return options.importProject(slug, repository.default_branch, join(temp, 'repo'))
+      return options.importProject(repository.full_name, branch, checkout, { remoteId: repository.id, baseSha })
     } catch (error) {
-      return reply.code(422).send({ message: error instanceof Error && /^GitHub antwortete mit HTTP \d{3}\.$/u.test(error.message)
-        ? error.message : 'GitHub-Import fehlgeschlagen.' })
+      reply.code(422)
+      return { message: error instanceof Error && /^GitHub antwortete mit HTTP \d{3}\.$/u.test(error.message)
+        ? error.message : 'GitHub-Import fehlgeschlagen.' }
     } finally {
       if (temp) await rm(temp, { recursive: true, force: true }).catch(() => undefined)
       importActive = false
@@ -152,6 +226,9 @@ export function registerGitHub(app: FastifyInstance, options: {
     if (!unlock) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
     let temp: string | undefined
     try {
+      if (repo.remoteId && (await remoteMetadata(repo.slug)).id !== repo.remoteId) {
+        return reply.code(409).send({ message: 'Die GitHub-Repository-ID stimmt nicht mit dem Import überein.' })
+      }
       const { branch, commit, bundle } = await inspect(workspace, request.body.commit)
       if (!branchPattern.test(branch) || commit !== request.body.commit || !bundle || bundle.length > 700000) {
         return reply.code(409).send({ message: 'Der Commit hat sich geändert oder der Branch überschreitet das Exportlimit.' })

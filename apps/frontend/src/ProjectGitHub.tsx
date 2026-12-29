@@ -3,21 +3,94 @@ import { useEffect, useState } from 'react'
 type Branch = { branch: string; commit: string; pull: { number: number; sha: string } | null;
   checks: { name: string; status: string; conclusion: string | null }[] }
 
+type RepositoryOption = { id: number; slug: string; defaultBranch: string; private: boolean }
+type BranchOption = { name: string; sha: string; protected: boolean }
+type Catalog = { repositories: RepositoryOption[]; hasNext: boolean }
+type Branches = { id: number; defaultBranch: string; branches: BranchOption[]; hasNext: boolean }
+
+async function githubJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { cache: 'no-store', ...init })
+  const payload = await response.json() as T & { message?: string }
+  if (!response.ok) throw new Error(payload.message ?? 'GitHub-Anfrage fehlgeschlagen.')
+  return payload
+}
+
+function readFavorites(): number[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem('devpilot.github.favorites') ?? '[]')
+    return Array.isArray(saved) ? saved.filter(id => Number.isSafeInteger(id)) : []
+  } catch { return [] }
+}
+
 export function GitHubImport({ onImport }: { onImport(id: string): void }) {
   const [repo, setRepo] = useState('')
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState({ search: '', page: 1 })
+  const [catalog, setCatalog] = useState<Catalog>()
+  const [catalogError, setCatalogError] = useState(false)
+  const [selection, setSelection] = useState<{ repo: RepositoryOption; page: number }>()
+  const [branches, setBranches] = useState<Branches>()
+  const [branchName, setBranchName] = useState('')
+  const [branchError, setBranchError] = useState(false)
+  const [favorites, setFavorites] = useState(readFavorites)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const branch = branches?.branches.find(item => item.name === branchName)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const params = new URLSearchParams({ search: query.search, page: String(query.page) })
+    void githubJson<Catalog>('/api/github/repositories?' + params, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setCatalog(result) })
+      .catch(() => { if (!controller.signal.aborted) setCatalogError(true) })
+    return () => controller.abort()
+  }, [query])
+
+  useEffect(() => {
+    if (!selection) return
+    const controller = new AbortController()
+    const slug = selection.repo.slug.split('/').map(encodeURIComponent).join('/')
+    void githubJson<Branches>('/api/github/repositories/' + slug + '/branches?page=' + selection.page,
+      { signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return
+        if (result.id !== selection.repo.id) throw new Error()
+        setBranches(result)
+        setBranchName(result.branches.some(item => item.name === result.defaultBranch) ? result.defaultBranch : '')
+      })
+      .catch(() => { if (!controller.signal.aborted) setBranchError(true) })
+    return () => controller.abort()
+  }, [selection])
+
+  function browse(page: number, term = query.search) {
+    setCatalog(undefined)
+    setCatalogError(false)
+    setQuery({ search: term, page })
+  }
+
+  function select(next?: typeof selection) {
+    setSelection(next)
+    setBranches(undefined)
+    setBranchName('')
+    setBranchError(false)
+    setError('')
+  }
+
+  function favorite(id: number) {
+    const next = favorites.includes(id) ? favorites.filter(item => item !== id) : [...favorites, id]
+    setFavorites(next)
+    try { localStorage.setItem('devpilot.github.favorites', JSON.stringify(next)) } catch { /* Optional storage. */ }
+  }
 
   async function submit() {
     setBusy(true)
     setError('')
     try {
-      const response = await fetch('/api/github/import', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo }),
+      const result = await githubJson<{ id: string }>('/api/github/import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(selection && branch ? { repo, branch: branch.name, sha: branch.sha, remoteId: selection.repo.id } : { repo }),
       })
-      const data = await response.json() as { id?: string; message?: string }
-      if (!response.ok || !data.id) throw new Error(data.message ?? 'GitHub-Import fehlgeschlagen.')
-      onImport(data.id)
+      onImport(result.id)
     } catch (error) {
       setError(error instanceof Error ? error.message : 'GitHub-Import fehlgeschlagen.')
     } finally { setBusy(false) }
@@ -25,13 +98,49 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
 
   return <section className="panel" aria-labelledby="github-import-heading">
     <h2 id="github-import-heading">GitHub-Repository importieren</h2>
+    <form className="project-form" onSubmit={event => { event.preventDefault(); browse(1, search.trim()) }}>
+      <label htmlFor="github-search">Freigegebene Repositories suchen</label>
+      <input id="github-search" value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
+      <button className="action">Suchen</button>
+    </form>
+    {catalogError ? <><p role="alert">Repositoryliste konnte nicht geladen werden.</p>
+      <button className="action" onClick={() => browse(query.page)}>Erneut versuchen</button></>
+      : !catalog ? <p role="status">GitHub-Repositories werden geladen …</p>
+      : !catalog.repositories.length ? <p>Keine freigegebenen Repositories gefunden.</p>
+      : <ul className="project-list">{[...catalog.repositories]
+        .sort((a, b) => Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)))
+        .map(item => <li key={item.id}>
+          <button type="button" className="action" disabled={busy}
+            onClick={() => { setRepo(item.slug); select({ repo: item, page: 1 }) }}>{item.slug}</button>
+          <button type="button" className="action" aria-pressed={favorites.includes(item.id)}
+            aria-label={'Favorit: ' + item.slug} onClick={() => favorite(item.id)}>☆</button>
+        </li>)}</ul>}
+    {query.page > 1 && <button className="action" onClick={() => browse(query.page - 1)}>Vorherige Repositories</button>}
+    {catalog?.hasNext && <button className="action" onClick={() => browse(query.page + 1)}>Weitere Repositories</button>}
     <form className="project-form" onSubmit={event => {
       event.preventDefault()
-      if (!busy && repo.trim()) void submit()
+      if (!busy && repo.trim() && (!selection || branch)) void submit()
     }}>
       <label htmlFor="github-import-slug">GitHub-Repository (owner/repository)</label>
-      <input id="github-import-slug" maxLength={100} value={repo} onChange={event => setRepo(event.target.value)} />
-      <button className="action" disabled={busy || !repo.trim()}>{busy ? 'Wird importiert …' : 'Von GitHub importieren'}</button>
+      <input id="github-import-slug" maxLength={100} value={repo} disabled={busy}
+        onChange={event => { setRepo(event.target.value); select() }} />
+      {selection && (branchError ? <><p role="alert">Branches konnten nicht geladen werden.</p>
+        <button type="button" className="action" onClick={() => select({ ...selection })}>Branches erneut laden</button></>
+        : !branches ? <p role="status">Branches werden geladen …</p> : <>
+          <label htmlFor="github-branch">Branch (Standard: {branches.defaultBranch})</label>
+          <select id="github-branch" value={branchName} disabled={busy} onChange={event => setBranchName(event.target.value)}>
+            <option value="">{branches.branches.length ? 'Branch auswählen' : 'Keine Branches verfügbar'}</option>
+            {branches.branches.map(item => <option key={item.name} value={item.name}>{item.name}{item.protected ? ' (geschützt)' : ''}</option>)}
+          </select>
+          {branch && <p>Basis-Commit <code>{branch.sha}</code></p>}
+          {selection.page > 1 && <button type="button" className="action"
+            onClick={() => select({ ...selection, page: selection.page - 1 })}>Vorherige Branches</button>}
+          {branches.hasNext && <button type="button" className="action"
+            onClick={() => select({ ...selection, page: selection.page + 1 })}>Weitere Branches</button>}
+        </>)}
+      <button className="action" disabled={busy || !repo.trim() || Boolean(selection && !branch)}>
+        {busy ? 'Wird importiert …' : 'Von GitHub importieren'}
+      </button>
       {error && <p role="alert">{error}</p>}
     </form>
   </section>

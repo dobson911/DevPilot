@@ -313,7 +313,7 @@ app.get('/api/projects', async () => projects.list())
 app.get<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) => {
   const { id } = request.params
   const project = projectIdPattern.test(id) ? projects.get(id) : undefined
-  return project ?? reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  return project ? { ...project, repository: projects.github(id) } : reply.code(404).send({ message: 'Projekt nicht gefunden.' })
 })
 
 app.post<{ Body: { name?: unknown } }>('/api/projects', async (request, reply) => {

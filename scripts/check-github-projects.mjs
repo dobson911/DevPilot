@@ -30,6 +30,7 @@ registerGitHub(app, {
     const privateRepo = link.pathname.includes('/private')
     assert.equal(options.headers.Authorization, privateRepo ? 'Bearer fixture-only' : undefined)
     if (expired) return new Response('', { status: 401 })
+    if (link.pathname.endsWith('/branches')) return Response.json([{ name: 'feature', commit: { sha: commit }, protected: true }], { headers: { link: '<https://api.github.com/next>; rel="next"' } })
     if (options.method === 'POST') {
       assert.deepEqual(JSON.parse(options.body), { title: 'Review', head: branchName, base: 'main', draft: true })
       created = true
@@ -40,12 +41,18 @@ registerGitHub(app, {
       assert.match(link.pathname, new RegExp(commit))
       return Response.json({ check_runs: [{ name: 'CI', status: 'completed', conclusion: 'success' }] })
     }
-    return Response.json({ size: 15, default_branch: 'main' })
+    return Response.json({ id: 5, full_name: privateRepo ? 'owner/private' : 'owner/public', private: privateRepo, size: 15, default_branch: 'main' })
   },
 })
 
 try {
   assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'https://other.invalid/repo' } })).statusCode, 400)
+  assert.equal((await app.inject('/api/github/repositories?search=private')).json().repositories[0].id, 5)
+  assert.equal((await app.inject('/api/github/repositories/owner/private/branches')).json().hasNext, true)
+  const pick = sha => app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'owner/private', branch: 'feature', sha, remoteId: 5 } })
+  assert.equal((await pick('b'.repeat(40))).statusCode, 409)
+  assert.equal((await pick(commit)).statusCode, 201)
+  assert.ok(calls.some(call => call.args.includes('--branch=feature')))
   for (const repo of ['owner/public', 'owner/private']) {
     assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo } })).statusCode, 201)
   }
