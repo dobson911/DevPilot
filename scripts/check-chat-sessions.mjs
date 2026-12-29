@@ -31,9 +31,13 @@ const agentWorkspaces = []
 let snapshot = { head: 'head', entries: [{ path: 'existing.txt', text: 'before', fingerprint: 'old' }] }
 const agent = {
   id: 'fixture',
-  async run({ projectId, prompt, signal, onReply, writableDirectories }) {
+  async run({ projectId, prompt, signal, onReply, writableDirectories, onApproval }) {
     agentWorkspaces.push({ projectId, writableDirectories })
     prompts.push(prompt)
+    if (prompt.endsWith('fixture approval')) {
+      onReply(await onApproval('node --version', signal) ? 'approved' : 'declined')
+      return
+    }
     if (prompt.endsWith('wait for cancellation')) {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
       return
@@ -248,6 +252,19 @@ try {
     assert.equal(outsideText, 'outside')
   }
 
+  const approvedRun = await start('legacy', 'fixture approval')
+  const approvalPath = runs + '/' + approvedRun.id + '/approvals'
+  const { approvals } = await request('GET', approvalPath, 200)
+  assert.equal(approvals.length, 1)
+  const approvalId = approvals[0].id
+  assert.equal(approvals[0].command, 'node --version')
+  await request('POST', approvalPath.replace('/alpha/', '/beta/') + '/' + approvalId, 404, { accepted: true })
+  await request('POST', approvalPath + '/missing', 404, { accepted: true })
+  assert.equal((await app.inject({ method: 'POST', url: approvalPath + '/' + approvalId, payload: { accepted: true } })).statusCode, 204)
+  await request('POST', approvalPath + '/' + approvalId, 404, { accepted: true })
+  await waitForStatus('completed')
+  const approvedChat = await request('GET', sessions + '/legacy', 200)
+  assert.equal(approvedChat.messages.at(-1).text, 'approved')
 } finally {
   await app?.close()
   await rm(data, { recursive: true, force: true })

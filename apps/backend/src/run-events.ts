@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
 import type { GitSnapshot } from './project-git.js'
 import type { AcquireProject } from './project-locks.js'
+import { createRunApprovals } from './run-approvals.js'
 import { openVersionedStore } from './sqlite-store.js'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -116,6 +117,7 @@ export function registerRunEvents(
   `)])
   const readThread = db.prepare('SELECT thread_id AS id FROM codex_threads WHERE conversation_id = ? AND workspace_id = ?')
   const insertThread = db.prepare('INSERT INTO codex_threads VALUES (?, ?, ?)')
+  const approvals = createRunApprovals()
   const listeners = new Map<string, Set<Listener>>()
   const pending = new Set<NodeJS.Timeout>()
   let activeAgent: { run: Run; controller: AbortController; done: Promise<void> } | undefined
@@ -444,6 +446,26 @@ export function registerRunEvents(
     },
   )
 
+  type ApprovalParams = { id: string; runId: string; approvalId: string }
+  app.get<{ Params: ApprovalParams }>('/api/projects/:id/runs/:runId/approvals', async (request, reply) => {
+    if (!authorized(request)) return reply.code(403).send()
+    const { id, runId } = request.params
+    return reply.header('Cache-Control', 'no-store').send({ approvals: approvals.list(id, runId) })
+  })
+  app.post<{ Params: ApprovalParams; Body: { accepted: boolean } }>(
+    '/api/projects/:id/runs/:runId/approvals/:approvalId', {
+      schema: { body: { type: 'object', additionalProperties: false, required: ['accepted'],
+        properties: { accepted: { type: 'boolean' } } } },
+    }, async (request, reply) => {
+      if (!authorized(request)) return reply.code(403).send()
+      const { id, runId, approvalId } = request.params
+      if (!approvals.decide(id, runId, approvalId, request.body.accepted)) return reply.code(404).send({
+        message: 'Freigabe ist unbekannt, abgelaufen oder bereits verarbeitet.',
+      })
+      return reply.code(204).send()
+    },
+  )
+
   app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
 
   type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string; enqueue?: boolean } }
@@ -549,6 +571,7 @@ export function registerRunEvents(
             currentPrompt: instructions + prompt,
             saveThread: threadId => { insertThread.run(conversationId, workspaceId ?? id, threadId) },
           },
+          onApproval: (command, signal) => approvals.ask(id, run.id, command, signal),
           onReply: message => {
             if (!controller.signal.aborted) insertMessage.run(conversationId, 'assistant', message.slice(0, 16000))
           },

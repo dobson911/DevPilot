@@ -7,6 +7,7 @@ export interface AgentRequest {
   writableDirectories?: string[]
   prompt: string
   signal: AbortSignal
+  onApproval?(command: string, signal: AbortSignal): Promise<boolean>
   onProgress(message: string): void
   onReply?(message: string): void
 }

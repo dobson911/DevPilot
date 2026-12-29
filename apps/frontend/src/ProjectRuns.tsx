@@ -1,3 +1,4 @@
+import RunApprovals from './RunApprovals'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runStatusLabels } from './runStatusLabels'
 import ProjectChecks from './ProjectChecks'
@@ -237,6 +238,8 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           <button type="submit" className="action" disabled={busy || session === undefined || Boolean(session?.archivedAt) || !draft.trim()}>Agent starten</button>
         </form>
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
+      {run?.status === 'running' && !run.checkName &&
+        <RunApprovals key={run.id} projectId={projectId} runId={run.id} />}
       <button type="button" className="action" disabled={busy || run?.status === 'running'} onClick={() => start('demo')}>Testlauf starten</button>
       <ProjectChecks projectId={projectId} busy={busy || run?.status === 'running'} onStart={start} />
       {error && <p role="alert">{error}</p>}

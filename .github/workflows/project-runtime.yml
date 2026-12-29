@@ -9,6 +9,7 @@ on:
       - 'infrastructure/docker/**'
       - 'scripts/check-project-runtime.mjs'
       - 'scripts/check-codex-app-server.mjs'
+      - 'scripts/check-codex-app-server-schema.mjs'
       - 'package-lock.json'
   workflow_dispatch:
 
@@ -30,6 +31,9 @@ jobs:
       - run: node scripts/check-project-runtime.mjs
       - run: node scripts/check-codex-adapter.mjs
       - run: node scripts/check-codex-app-server.mjs
+      - run: |
+          npx --yes --package=@openai/codex@0.180.0 codex app-server generate-json-schema --out "$RUNNER_TEMP/codex-schema"
+          node scripts/check-codex-app-server-schema.mjs "$RUNNER_TEMP/codex-schema"
       - run: node scripts/check-claude-adapter.mjs
       - run: docker build -f infrastructure/docker/claude-runtime.Dockerfile -t devpilot-claude:local infrastructure/docker
       - run: docker run --rm --network none devpilot-claude:local claude --version

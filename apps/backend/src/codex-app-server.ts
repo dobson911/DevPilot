@@ -35,6 +35,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
         env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
       })
       const pending = new Map<number, Pending>()
+      const approvalLifetime = new AbortController()
       const requestsSeen = new Set<number | string>()
       const lifetime = new AbortController()
       let sequence = 0
@@ -48,6 +49,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
       const completed = new Promise<void>(resolve => { resolveTerminal = resolve })
       const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
       const stop = () => {
+        approvalLifetime.abort()
         lifetime.abort(new Error('Codex worker stopped.'))
         for (const waiter of pending.values()) waiter.reject(new Error('Codex connection closed.'))
         pending.clear()
@@ -71,6 +73,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
 
       let interruptDeadline: NodeJS.Timeout | undefined
       function interrupt() {
+        approvalLifetime.abort()
         interruptDeadline ??= setTimeout(() => { stop(); child.kill('SIGKILL') }, 8000)
         if (!threadId || !turnId || interruptSent || terminal?.id === turnId) return
         interruptSent = true
@@ -93,7 +96,18 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
           if (requestsSeen.size >= 128) { stop(); child.kill('SIGKILL'); return }
           requestsSeen.add(id)
           if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
-            send({ id, result: { decision: 'decline' } })
+            const command = params?.command
+            const eligible = method === 'item/commandExecution/requestApproval' && request.onApproval && params &&
+              params.threadId === threadId && params.turnId === turnId && Boolean(turnId) &&
+              typeof params.itemId === 'string' && params.cwd === workspace &&
+              (params.kind == null || params.kind === 'command') && typeof command === 'string' &&
+              command.length > 0 && command.length <= 4096 && !params.additionalPermissions &&
+              !params.networkApprovalContext && !params.proposedNetworkPolicyAmendments && !params.proposedExecpolicyAmendment
+            if (eligible && typeof command === 'string' && request.onApproval) {
+              void request.onApproval(command, approvalLifetime.signal).then(accepted => {
+                if (!lifetime.signal.aborted) send({ id, result: { decision: accepted && !approvalLifetime.signal.aborted ? 'accept' : 'decline' } })
+              }).catch(() => { stop(); child.kill('SIGKILL') })
+            } else send({ id, result: { decision: 'decline' } })
           } else {
             send({ id, error: { code: -32601, message: 'Approval unavailable.' } })
           }
@@ -105,6 +119,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
           if (!turn || typeof turn !== 'object' || !('status' in turn)) return
           const id = entity(turn)
           if (turnId && turnId !== id) return
+          approvalLifetime.abort()
           terminal = { id, status: turn.status }
           resolveTerminal()
         }
@@ -124,7 +139,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
         await call('initialize', { clientInfo: { name: 'devpilot', version: '2.0.0' } })
         send({ method: 'initialized' })
         request.signal.throwIfAborted()
-        const configuration = { cwd: workspace, approvalPolicy: 'never', sandbox: 'workspace-write' }
+        const configuration = { cwd: workspace, approvalPolicy: request.onApproval ? 'on-request' : 'never', sandbox: 'workspace-write' }
         const thread = session.threadId
           ? await call('thread/resume', { ...configuration, threadId: session.threadId, excludeTurns: true })
           : await call('thread/start', { ...configuration, ephemeral: false })
