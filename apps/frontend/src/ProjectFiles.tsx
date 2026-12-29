@@ -1,3 +1,4 @@
+import { diffLines } from 'diff'
 import { lazy, Suspense } from 'react'
 import { useEffect, useState } from 'react'
 
@@ -110,8 +111,8 @@ function Directory({ projectId, path, selectedPath, onSelect }: DirectoryProps) 
 type TextDocument = { text: string; version: string }
 
 function TextEditor({
-  projectId, file, initial, reload,
-}: { projectId: string; file: FileSelection; initial: TextDocument; reload(): void }) {
+  projectId, file, initial, reload, onContext, onOperation, onDirty,
+}: { projectId: string; file: FileSelection; initial: TextDocument; reload(): void; onContext(text: string): void; onOperation(operation: 'rename' | 'delete', version: string): void; onDirty(path: string, dirty: boolean): void }) {
   const [document, setDocument] = useState(initial)
   const [draft, setDraft] = useState(initial.text)
   const [editing, setEditing] = useState(false)
@@ -120,6 +121,12 @@ function TextEditor({
   const [conflict, setConflict] = useState(false)
   const [failed, setFailed] = useState(false)
   const [comparison, setComparison] = useState<TextDocument>()
+
+  const dirty = draft !== document.text
+  useEffect(() => {
+    onDirty(file.path, dirty)
+    return () => onDirty(file.path, false)
+  }, [dirty, file.path, onDirty])
 
   async function save() {
     if (saving || conflict || draft === document.text) return
@@ -165,10 +172,10 @@ function TextEditor({
       {message && <p role={failed ? 'alert' : 'status'}>{message}</p>}
       {comparison && <details>
         <summary>Entwurf mit aktueller Datei vergleichen</summary>
-        <h4>Aktuelle Datei</h4>
-        <pre className="text-preview">{comparison.text}</pre>
-        <h4>Dein Entwurf</h4>
-        <pre className="text-preview">{draft}</pre>
+        <pre className="text-preview">{diffLines(comparison.text, draft, { timeout: 100 })?.map((change, index) =>
+          <span key={index} style={{ color: change.added ? '#86efac' : change.removed ? '#fca5a5' : undefined }}>
+            {change.value.split(/(?<=\n)/).filter(Boolean).map(line => (change.added ? '+ ' : change.removed ? '- ' : '  ') + line).join('')}
+          </span>) ?? 'Vergleich zu umfangreich.'}</pre>
       </details>}
       {editing ? (
         <form className="project-form" onSubmit={event => {
@@ -176,7 +183,7 @@ function TextEditor({
           void save()
         }}>
           <Suspense fallback={<p role="status">Editor wird geladen …</p>}>
-            <CodeEditor initial={draft} disabled={saving} onChange={setDraft} />
+            <CodeEditor path={file.path} onContext={onContext} initial={draft} disabled={saving} onChange={setDraft} />
           </Suspense>
           <div className="editor-actions">
             <button type="submit" className="action" disabled={saving || conflict || draft === document.text}>Speichern</button>
@@ -196,13 +203,15 @@ function TextEditor({
             setMessage('')
             setEditing(true)
           }}>Datei bearbeiten</button>
+          <button type="button" className="action" onClick={() => onOperation('rename', document.version)}>Umbenennen</button>
+          <button type="button" className="action" onClick={() => onOperation('delete', document.version)}>L?schen</button>
         </>
       )}
     </>
   )
 }
 
-function TextPreview({ projectId, file }: { projectId: string; file: FileSelection }) {
+function TextPreview({ projectId, file, ...actions }: Pick<Parameters<typeof TextEditor>[0], 'projectId' | 'file' | 'onContext' | 'onOperation' | 'onDirty'>) {
   const { result, retry } = useProjectFile<TextDocument>(projectId, 'file', file.path)
 
   return (
@@ -216,15 +225,77 @@ function TextPreview({ projectId, file }: { projectId: string; file: FileSelecti
         </>
       )}
       {result.kind === 'ready' && (
-        <TextEditor projectId={projectId} file={file} initial={result.value} reload={retry} />
+        <TextEditor projectId={projectId} file={file} initial={result.value} reload={retry} {...actions} />
       )}
     </>
   )
 }
 
-export default function ProjectFiles({ projectId }: { projectId: string }) {
+export default function ProjectFiles({ projectId, onContext, onDirty }: { projectId: string; onContext(text: string): void; onDirty(path: string, dirty: boolean): void }) {
   const [selected, setSelected] = useState<FileSelection>()
   const [openFiles, setOpenFiles] = useState<FileSelection[]>([])
+
+  const [context, setContext] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [message, setMessage] = useState('')
+  const [name, setName] = useState('')
+  const [search, setSearch] = useState('')
+  const [results, setResults] = useState<FileSelection[]>([])
+  const [busy, setBusy] = useState(false)
+
+  async function findFiles() {
+    setBusy(true)
+    setResults([])
+    setMessage('')
+    const queue = ['']
+    const matches: FileSelection[] = []
+    const needle = search.toLowerCase().trim()
+    let partial = false
+    try {
+      for (let scanned = 0; queue.length && scanned < 50 && matches.length < 100; scanned++) {
+        const parent = queue.shift()!
+        const response = await fetch('/api/projects/' + projectId + '/files?' + new URLSearchParams({ path: parent }))
+        if (!response.ok) throw new Error('Dateisuche fehlgeschlagen.')
+        const { entries, truncated } = await response.json() as DirectoryContents
+        partial ||= truncated
+        for (const entry of entries) {
+          const path = parent ? parent + '/' + entry.name : entry.name
+          if (entry.kind === 'directory') queue.push(path)
+          else if (entry.name.toLowerCase().includes(needle) && matches.length < 100) matches.push({ path, name: entry.name })
+        }
+      }
+      setResults(matches)
+      setMessage(partial || queue.length || matches.length >= 100 ? 'Suchgrenze erreicht.' :
+        matches.length ? '' : 'Keine passenden Dateien.')
+    } catch { setMessage('Dateisuche fehlgeschlagen.') }
+    finally { setBusy(false) }
+  }
+
+  async function change(operation: 'create' | 'rename' | 'delete', path: string, version?: string) {
+    const destination = operation === 'rename' ? window.prompt('Neuer relativer Dateipfad', path)?.trim() : undefined
+    if (operation === 'rename' && (!destination || destination === path)) return
+    if (operation === 'delete' && !window.confirm(path + ' dauerhaft l?schen?')) return
+    setBusy(true)
+    setMessage('')
+    try {
+      const response = await fetch('/api/projects/' + projectId + '/file-operation?' + new URLSearchParams({ path }), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation, version, destination, confirmed: operation === 'delete' }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message)
+      setRevision(value => value + 1)
+      setResults([])
+      if (operation !== 'create') {
+        setOpenFiles(files => files.filter(file => file.path !== path))
+        setSelected(undefined)
+      }
+      if (operation !== 'delete') openFile({ path: data.path, name: data.path.split('/').at(-1) })
+      setName('')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Dateioperation fehlgeschlagen.')
+    } finally { setBusy(false) }
+  }
 
   function openFile(file: FileSelection) {
     setOpenFiles(previous => previous.some(entry => entry.path === file.path) ? previous : [...previous, file])
@@ -235,10 +306,29 @@ export default function ProjectFiles({ projectId }: { projectId: string }) {
     <div className="project-files">
       <section className="panel" aria-labelledby="file-tree-heading">
         <h2 id="file-tree-heading">Projektdateien</h2>
-        <Directory projectId={projectId} path="" selectedPath={selected?.path} onSelect={openFile} />
+        <form className="project-form" onSubmit={event => { event.preventDefault(); void findFiles() }}>
+          <label htmlFor="file-search">Dateiname suchen</label>
+          <input id="file-search" value={search} onChange={event => setSearch(event.target.value)} />
+          <button className="action" disabled={busy || !search.trim()}>Suchen</button>
+        </form>
+        {results.length > 0 && <ul className="file-tree">{results.map(file => <li key={file.path}>
+          <button className="file-entry" type="button" onClick={() => openFile(file)}>{file.path}</button>
+        </li>)}</ul>}
+        <form className="project-form" onSubmit={event => { event.preventDefault(); void change('create', name.trim()) }}>
+          <label htmlFor="new-file">Relativer Pfad der neuen Datei</label>
+          <input id="new-file" value={name} onChange={event => setName(event.target.value)} required />
+          <button className="action" disabled={busy || !name.trim()}>Datei erstellen</button>
+        </form>
+        {message && <p role="status">{message}</p>}
+        <Directory key={revision} projectId={projectId} path="" selectedPath={selected?.path} onSelect={openFile} />
       </section>
       <section className="panel" aria-labelledby="file-preview-heading">
         <h2 id="file-preview-heading">Textvorschau</h2>
+        {context && <section aria-label="Code-Kontext">
+          <pre className="text-preview">{context}</pre>
+          <button className="action" type="button" onClick={() => { onContext(context); setContext('') }}>Kontext ?bernehmen</button>
+          <button className="action" type="button" onClick={() => setContext('')}>Verwerfen</button>
+        </section>}
         {openFiles.length > 0 && <nav aria-label="Offene Dateien" className="editor-actions">
           {openFiles.map(file => <button key={file.path} className="action" type="button"
             aria-pressed={selected?.path === file.path} title={file.path} onClick={() => setSelected(file)}>
@@ -246,7 +336,8 @@ export default function ProjectFiles({ projectId }: { projectId: string }) {
           </button>)}
         </nav>}
         {selected ? openFiles.map(file => <div key={file.path} hidden={file.path !== selected.path}>
-          <TextPreview file={file} projectId={projectId} />
+          <TextPreview file={file} projectId={projectId} onContext={setContext} onDirty={onDirty}
+            onOperation={(operation, version) => { if (!busy) void change(operation, file.path, version) }} />
         </div>)
           : <p>Wähle eine Textdatei aus.</p>}
       </section>

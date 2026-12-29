@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import ProjectFiles from './ProjectFiles'
 import ProjectToolchain from './ProjectToolchain'
@@ -24,6 +24,16 @@ export default function Projects({ projectId, runId, sessionId, tab }: {
 }) {
   const [workspaceId, setWorkspaceId] = useState<string>()
   const workingProject = workspaceId ?? projectId
+  const [codeContext, setCodeContext] = useState<{ workspace: string | null; text: string }>()
+  const [dirtyPaths, setDirtyPaths] = useState<Set<string>>(() => new Set())
+  const onDirty = useCallback((path: string, dirty: boolean) => {
+    setDirtyPaths(previous => {
+      const next = new Set(previous)
+      if (dirty) next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }, [])
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [name, setName] = useState('')
@@ -157,9 +167,12 @@ export default function Projects({ projectId, runId, sessionId, tab }: {
           </details>
           <div hidden={tab !== 'arbeit'}>
             <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId}
-              initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
+              initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} dirty={dirtyPaths.size > 0}
+              codeContext={codeContext?.workspace === workingProject ? codeContext?.text : undefined}
+              clearContext={() => setCodeContext(undefined)} />
           </div>
-          <div hidden={tab !== 'dateien'}><ProjectFiles key={workingProject} projectId={workingProject ?? projectId} /></div>
+          <div hidden={tab !== 'dateien'}><ProjectFiles key={workingProject} projectId={workingProject ?? projectId}
+            onDirty={onDirty} onContext={text => { setCodeContext({ workspace: workingProject, text }); window.location.hash = projectLink(projectId, 'arbeit', sessionId) }} /></div>
           <div hidden={tab !== 'issues'}><ProjectIssues projectId={projectId} visible={tab === 'issues'} /></div>
           {tab === 'git' && <>
             <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />

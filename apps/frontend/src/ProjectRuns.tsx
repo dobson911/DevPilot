@@ -87,8 +87,9 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
   )
 }
 
-export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace }: {
+export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace, dirty, codeContext, clearContext }: {
   projectId: string; initialRunId?: string; initialSessionId?: string; onWorkspace(id?: string): void
+  dirty?: boolean; codeContext?: string; clearContext?(): void
 }) {
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string }[]>([])
@@ -156,6 +157,15 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
 
   async function start(kind: 'agent' | 'demo' | 'build' | 'test' | 'lint') {
     if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
+    if (kind === 'agent' && dirty) {
+      setError('Speichere oder verwirf deine Dateientw?rfe vor dem Agentenstart.')
+      return
+    }
+    const agentPrompt = codeContext ? draft + '\n\nAusgew?hlter Code-Kontext:\n' + codeContext : draft
+    if (kind === 'agent' && agentPrompt.length > 16000) {
+      setError('Aufgabe und Code-Kontext d?rfen zusammen maximal 16.000 Zeichen enthalten.')
+      return
+    }
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -167,7 +177,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
         signal: controller.signal,
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId, prompt: draft, enqueue: true, ...(conversation ? { conversationId: conversation } : {}) }),
+          body: JSON.stringify({ agentId, prompt: agentPrompt, enqueue: true, ...(conversation ? { conversationId: conversation } : {}) }),
         } : kind !== 'demo' && conversation ? {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ conversationId: conversation,
@@ -213,6 +223,11 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           <select id="agent-model" value={agentId} onChange={event => setAgentId(event.target.value)} required>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === 'codex' ? 'Codex' : agent.id === 'claude' ? 'Claude Code' : agent.id}</option>)}
           </select>
+          {codeContext && <details open>
+            <summary>Code-Kontext f?r diesen Lauf</summary>
+            <pre className="text-preview">{codeContext}</pre>
+            <button type="button" className="action" onClick={clearContext}>Kontext entfernen</button>
+          </details>}
           <label htmlFor="agent-prompt">Aufgabe</label>
           <textarea id="agent-prompt" rows={4} maxLength={16000}
             value={draft} onChange={event => {

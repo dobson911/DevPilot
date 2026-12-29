@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, opendir, realpath, rename, unlink } from 'node:fs/promises'
+import { link, lstat, open, opendir, realpath, rename, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 const previewLimit = 256 * 1024
@@ -162,4 +162,57 @@ export async function writeProjectText(
   } finally {
     if (created && !replaced) await unlink(temporary)
   }
+}
+
+export async function changeProjectFile(
+  base: string, id: string, path: string, operation: 'create' | 'rename' | 'delete',
+  version?: string, destination?: string,
+) {
+  function targetPath(input: string) {
+    const segments = pathSegments(input)
+    const name = segments.pop()
+    if (!name) denied()
+    return resolveProjectPath(base, id, segments.join('/')).then(parent => join(parent, name))
+  }
+
+  if (operation === 'create') {
+    const target = await targetPath(path)
+    const owner = await lstat(dirname(target))
+    const file = await open(target, 'wx', 0o644)
+    try {
+      if (process.platform !== 'win32') {
+        const created = await file.stat()
+        if (created.uid !== owner.uid || created.gid !== owner.gid) await file.chown(owner.uid, owner.gid)
+      }
+    } catch (error) {
+      await file.close()
+      await unlink(target)
+      throw error
+    }
+    await file.close()
+    return { path }
+  }
+
+  const source = await resolveProjectPath(base, id, path)
+  const before = await lstat(source)
+  const current = await readProjectText(base, id, path)
+  if (current.version !== version) throw new ProjectFileError(409, 'Dateiversion hat sich ge?ndert.')
+  const target = operation === 'rename' ? await targetPath(destination ?? '') : undefined
+  const after = await lstat(source)
+  if (after.dev !== before.dev || after.ino !== before.ino || after.ctimeMs !== before.ctimeMs ||
+      await resolveProjectPath(base, id, path) !== source) {
+    throw new ProjectFileError(409, 'Dateiversion hat sich ge?ndert.')
+  }
+  if (target) {
+    await link(source, target)
+    try {
+      await unlink(source)
+    } catch (error) {
+      await unlink(target)
+      throw error
+    }
+    return { path: destination }
+  }
+  await unlink(source)
+  return { path }
 }

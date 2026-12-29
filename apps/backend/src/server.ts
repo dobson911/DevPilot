@@ -13,7 +13,7 @@ import { createCodexAgent } from './codex-agent.js'
 import { createClaudeAgent } from './claude-agent.js'
 import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
-import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
+import { changeProjectFile, listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
 import { registerProjectNotifications } from './project-notifications.js'
@@ -397,6 +397,46 @@ app.put<ProjectWriteRequest>('/api/projects/:id/file', {
     }
     request.log.error({ err: error }, 'Project file write failed')
     return reply.code(500).send({ message: 'Datei konnte nicht gespeichert werden.' })
+  } finally {
+    release()
+  }
+})
+
+
+app.post<ProjectFileRequest & { Body: {
+  operation: 'create' | 'rename' | 'delete'; destination?: string; version?: string; confirmed?: boolean
+} }>('/api/projects/:id/file-operation', {
+  schema: {
+    querystring: pathQuery,
+    body: {
+      type: 'object', additionalProperties: false, required: ['operation'],
+      properties: {
+        operation: { enum: ['create', 'rename', 'delete'] },
+        destination: { type: 'string', maxLength: 4096 },
+        version: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+        confirmed: { type: 'boolean' },
+      },
+    },
+  },
+}, async (request, reply) => {
+  const { id } = request.params
+  const { operation, version, destination, confirmed } = request.body
+  if (!workspaceExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  if ((operation !== 'create' && !version) || (operation === 'rename' && !destination) ||
+      (operation === 'delete' && confirmed !== true)) {
+    return reply.code(400).send({ message: 'Dateioperation ben?tigt Dateiversion, Ziel oder Best?tigung.' })
+  }
+  const release = acquireProject(id)
+  if (!release) return reply.code(409).send({ code: 'WORKSPACE_BUSY', message: 'Im Projekt l?uft bereits eine ?nderung.' })
+  try {
+    return await changeProjectFile(workspaceBase(id), id, request.query.path ?? '', operation, version, destination)
+  } catch (error) {
+    if (error instanceof ProjectFileError) return reply.code(error.statusCode).send({ message: error.message })
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EEXIST') return reply.code(409).send({ message: 'Die Zieldatei existiert bereits.' })
+    if (code === 'ENOENT' || code === 'ENOTDIR') return reply.code(404).send({ message: 'Projektpfad nicht gefunden.' })
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') return reply.code(403).send({ message: 'Projektpfad ist gesch?tzt.' })
+    throw error
   } finally {
     release()
   }

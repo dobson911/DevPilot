@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -74,6 +74,21 @@ try {
   assert.equal(blocked.status(), 403)
   const traversal = await page.request.get(origin + '/api/projects/' + id + '/file?path=public%2F..%2F.outside')
   assert.equal(traversal.status(), 403)
+  if (process.platform !== 'win32') {
+    await symlink(publicFolder, join(publicFolder, 'linked'), 'dir')
+    const linked = await page.request.get(origin + '/api/projects/' + id + '/file?path=public%2Flinked%2Findex.html')
+    assert.equal(linked.status(), 403)
+  }
+  const operation = (path, data) => page.request.post(
+    origin + '/api/projects/' + id + '/file-operation?' + new URLSearchParams({ path }), { data })
+  assert.equal((await operation('public/created.txt', { operation: 'create' })).status(), 200)
+  assert.equal((await operation('public/created.txt', { operation: 'create' })).status(), 409)
+  const created = await (await page.request.get(origin + '/api/projects/' + id + '/file?path=public%2Fcreated.txt')).json()
+  assert.equal((await operation('public/created.txt', { operation: 'rename', destination: 'public/renamed.txt', version: '0'.repeat(64) })).status(), 409)
+  assert.equal((await operation('public/created.txt', { operation: 'rename', destination: 'public/renamed.txt', version: created.version })).status(), 200)
+  assert.equal((await operation('public/renamed.txt', { operation: 'delete', version: created.version })).status(), 400)
+  assert.equal((await operation('public/renamed.txt', { operation: 'delete', version: created.version, confirmed: true })).status(), 200)
+
 
   await page.reload()
   const projectTabs = page.getByRole('navigation', { name: 'Projektbereiche' })
