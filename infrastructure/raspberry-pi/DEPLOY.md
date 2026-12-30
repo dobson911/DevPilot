@@ -288,3 +288,45 @@ devpilot_compose+=(-f infrastructure/docker/compose.chatgpt-plan.yml)
 6. Am **Motorola** DevPilot öffnen und unter **Einstellungen → KI-Anbieter** den Status der ChatGPT-Verbindung prüfen. In einem Testprojekt einen kurzen Codex-Auftrag starten und auf den erfolgreichen Endstatus warten. Die Abo-Nutzung findest du in den [ChatGPT-Nutzungseinstellungen](https://chatgpt.com/settings/usage).
 
 Die Berechtigung lässt sich in den ChatGPT-Einstellungen widerrufen. Wenn das Abo-Limit erreicht ist, schlägt der Auftrag fehl. Für eine neue Anmeldung den SSH-Tunnel erneut öffnen und den Anmeldebefehl wiederholen. [OpenAI-Anleitung zur Abo-Nutzung](https://developers.openai.com/siwc/token-sharing-open-source)
+
+## 2.0 mit gepinntem Checkout warten
+
+**Auf dem Raspberry Pi** den freigegebenen vollständigen Git-Commit aus den Release-Notizen einsetzen. Der Preflight liest Host-, Git- und Docker-Status.
+
+```bash
+bash infrastructure/raspberry-pi/preflight.sh \
+  "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_DATA_DIR" "$DEVPILOT_PUBLIC_ORIGIN" update
+```
+
+Der Preflight vergleicht den sauberen Git-Checkout und prüft ARM64, Rootless Docker, Tailscale, freien Speicher und Inodes. Ein gebautes OCI-Artefakt separat gegen seinen freigegebenen Image-Digest prüfen. Die Git-SHA bestätigt den Quellstand.
+
+1. **Pi:** Aktuellen Commit, Compose-Projektnamen, verwendete Overlays und Image-IDs mit `docker compose images` festhalten. Den neuen Stand in einem separaten Checkout vorbereiten und bauen. Bei einem Wiederholungsversuch den bereits geprüften Checkout und dieselben Overlays verwenden.
+2. **DevPilot:** Neue Aufträge während der Wartung vermeiden. Aktive und wartende Läufe im Dashboard prüfen. Beendigung verifizieren, bevor der Stack gestoppt wird.
+3. **Pi:** Den Zielstack mit seinen bisherigen Compose-Argumenten stoppen. Daten und externen Credential-Vault separat sichern und die Archive prüfen. Erst danach den neuen Stack mit dem vorherigen Compose-Projektnamen und den vorgesehenen Hostpfaden starten.
+4. **Pi:** `curl -fsS http://127.0.0.1:7180/api/health` und `docker compose ps` ausführen. Auf dem **Motorola** die konfigurierte private HTTPS-Adresse ueber Tailscale öffnen, anmelden und Projektliste sowie Session prüfen.
+5. Scheitert der Healthcheck, den neuen Stack stoppen. Bei einer inkompatiblen Datenmigration die vorherige Version mit einem separat wiederhergestellten Sicherungsstand starten. Status und Daten am Motorola erneut verifizieren. Fehlerhaften Datenstand zur Diagnose behalten.
+
+**Windows PowerShell** für den lokalen Notfallweg:
+
+```powershell
+ssh christoph@100.66.201.99
+```
+
+**Pi**, falls der Zugriff ueber das Smartphone ausfällt:
+
+```bash
+systemctl --user status devpilot.service
+tailscale serve status
+curl -fsS http://127.0.0.1:7180/api/health
+```
+
+### Deinstallation mit Datenerhalt planen
+
+**Pi:**
+
+```bash
+bash infrastructure/raspberry-pi/preflight.sh \
+  "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_DATA_DIR" "$DEVPILOT_PUBLIC_ORIGIN" uninstall
+```
+
+Zum tatsächlichen Stoppen dieselben Compose-Overlays wie beim Start verwenden. Tailscale Serve ausschließlich für die zum Stack gehörende Route abschalten. Daten, Schlüssel und Sicherungen bleiben erhalten.
