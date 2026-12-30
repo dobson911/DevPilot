@@ -12,6 +12,7 @@ const branchName = 'devpilot/00000000-0000-4000-8000-000000000022'
 const calls = []
 let created = false
 let expired = false
+let checksForbidden = false
 registerGitHub(app, {
   directory, token: 'fixture-only', allowed: new Set(['owner/private']),
   projectExists: id => id === 'project' || id === 'other',
@@ -38,6 +39,7 @@ registerGitHub(app, {
     }
     if (link.pathname.endsWith('/pulls')) return Response.json(created ? [{ number: 7, head: { sha: commit } }] : [])
     if (link.pathname.endsWith('/check-runs')) {
+      if (checksForbidden) return new Response(null, { status: 403 })
       assert.match(link.pathname, new RegExp(commit))
       return Response.json({ check_runs: [{ name: 'CI', status: 'completed', conclusion: 'success' }] })
     }
@@ -67,6 +69,13 @@ try {
   const push = calls.find(call => call.args[0] === 'push')
   assert.ok(push.args.includes('refs/heads/exported:refs/heads/' + branchName))
   assert.equal((await app.inject(url)).json().checks[0].conclusion, 'success')
+  const visible = (await app.inject(url)).json().pull
+  assert.ok(visible)
+  checksForbidden = true
+  const restricted = await app.inject(url)
+  assert.equal(restricted.statusCode, 200)
+  assert.deepEqual(restricted.json().pull, visible)
+  assert.deepEqual(restricted.json().checks, [])
   expired = true
   const refused = await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'owner/private' } })
   assert.equal(refused.statusCode, 422)

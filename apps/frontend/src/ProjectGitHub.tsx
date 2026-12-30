@@ -189,8 +189,12 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title, commit, confirmed: true }),
       })
-      const result = await response.json() as { message?: string }
+      const result = await response.json() as { message?: string; number?: number; sha?: string }
       if (!response.ok) throw new Error(result.message ?? 'Pull Request konnte nicht erstellt werden.')
+      const { number, sha } = result
+      if (typeof number === 'number' && Number.isSafeInteger(number) && number > 0 && sha === commit) {
+        setBranch(previous => previous?.commit === commit ? { ...previous, pull: { number, sha } } : previous)
+      }
       setTitle('')
       setRefresh(value => value + 1)
     } catch (error) {

@@ -216,8 +216,8 @@ export function registerGitHub(app: FastifyInstance, options: {
       const pull = await pullFor(repo.slug, branch.branch)
       if (!pull || !shaPattern.test(pull.head.sha)) return { ...branch, pull: null, checks: [] }
       const result = await github<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>(
-        repo.slug, '/commits/' + pull.head.sha + '/check-runs?per_page=30')
-      return { ...branch, pull: { number: pull.number, sha: pull.head.sha }, checks: result.check_runs.map(
+        repo.slug, '/commits/' + pull.head.sha + '/check-runs?per_page=30').catch(() => undefined)
+      return { ...branch, pull: { number: pull.number, sha: pull.head.sha }, checks: (result?.check_runs ?? []).map(
         ({ name, status, conclusion }) => ({ name, status, conclusion })) }
     } catch {
       return reply.code(502).send({ message: 'GitHub-Status konnte nicht geladen werden.' })
