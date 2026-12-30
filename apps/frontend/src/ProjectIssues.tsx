@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 type Issue = { number: number; title: string; body: string; state: 'open' | 'closed'; labels: string[] }
+type RunPreview = { key: string; fingerprint: string; repository: string; issue: number; title: string; body: string; base: string; branch: string }
 type Comment = { id: number; body: string; author: string; createdAt: string }
 type Listing = { available: boolean; writable: boolean; issues: Issue[]; hasNext: boolean }
 type Action = { action: 'create' | 'edit' | 'close' | 'reopen' | 'comment' | 'labels';
@@ -33,7 +34,7 @@ function usePage<T>(path: string | undefined, revision: number) {
   return result && result.path === path && result.revision === revision ? result.result : {}
 }
 
-export default function ProjectIssues({ projectId, visible }: { projectId: string; visible: boolean }) {
+export default function ProjectIssues({ projectId, visible, dirty }: { projectId: string; visible: boolean; dirty: boolean }) {
   const route = '/api/projects/' + encodeURIComponent(projectId) + '/github/issues'
   const [page, setPage] = useState(1)
   const [filter, setFilter] = useState('open')
@@ -49,6 +50,8 @@ export default function ProjectIssues({ projectId, visible }: { projectId: strin
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [runPreview, setRunPreview] = useState<RunPreview>()
+  const [preparingRun, setPreparingRun] = useState(false)
   const [pending, setPending] = useState<{ key: string; action: Action }>()
   const listing = usePage<Listing>(visible ? route + '?state=' + filter + '&page=' + page : undefined, revision)
   const details = usePage<Issue>(visible && selected ? route + '/' + selected : undefined, revision)
@@ -61,12 +64,41 @@ export default function ProjectIssues({ projectId, visible }: { projectId: strin
   const chosenLabels = labels ?? issue?.labels ?? []
 
   function showIssue(number?: number) {
+    if (preparingRun) return
+    setRunPreview(undefined)
     setSelected(number)
     setCommentPage(1)
     setLabelPage(1)
     setLabels(undefined)
     setEditing(undefined)
     setComment('')
+  }
+
+  async function prepareRun(issueNumber: number) {
+    setPreparingRun(true)
+    setError('')
+    try {
+      setRunPreview(await api<RunPreview>(route + '/' + issueNumber + '/run-preview'))
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Vorschau konnte nicht geladen werden.')
+    } finally { setPreparingRun(false) }
+  }
+
+  async function confirmRun(preview: RunPreview) {
+    if (dirty || preparingRun) return
+    setPreparingRun(true)
+    setError('')
+    const { issue, key, base, fingerprint } = preview
+    try {
+      const result = await api<{ runId: string; conversationId: string }>(route + '/' + issue + '/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, base, fingerprint, confirmed: true }),
+      })
+      setRunPreview(undefined)
+      window.location.hash = '/projekte/' + projectId + '/laeufe/' + result.runId + '?session=' + result.conversationId
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Codex-Auftrag konnte nicht gestartet werden.')
+    } finally { setPreparingRun(false) }
   }
 
   async function send(operation?: Action) {
@@ -143,6 +175,20 @@ export default function ProjectIssues({ projectId, visible }: { projectId: strin
       <h3>#{issue.number} · {issue.title}</h3>
       <p>{issue.state === 'open' ? 'Offen' : 'Geschlossen'}</p>
       {issue.body && <p className="issue-text">{issue.body}</p>}
+      {issue.state === 'open' && <button className="action" disabled={preparingRun}
+        onClick={() => { void prepareRun(issue.number) }}>Codex-Auftrag ansehen</button>}
+      {runPreview && <section aria-label="Codex-Auftrag">
+        <h4>Isolierter Codex-Auftrag</h4>
+        <p>{runPreview.repository} #{runPreview.issue} · {runPreview.title}</p>
+        <p>Basis <code>{runPreview.base}</code></p>
+        <p>Lokaler Branch <code>{runPreview.branch}</code></p>
+        {runPreview.body && <pre className="text-preview">{runPreview.body}</pre>}
+        {dirty && <p>Speichere oder verwirf deine Dateientwürfe vor dem Start.</p>}
+        <button className="action" disabled={preparingRun || dirty}
+          onClick={() => { void confirmRun(runPreview) }}>Lokalen Schreibauftrag bestätigen</button>
+        <button className="action" disabled={preparingRun}
+          onClick={() => setRunPreview(undefined)}>Abbrechen</button>
+      </section>}
       {issue.labels.length > 0 && <p>Labels · {issue.labels.join(', ')}</p>}
       {writable && <>
         <button className="action" disabled={locked} onClick={() => edit('edit')}>Issue bearbeiten</button>

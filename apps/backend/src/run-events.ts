@@ -20,6 +20,9 @@ type Listener = (event: RunEvent) => void
 
 const retainedEvents = 250
 type WorkMode = 'ask' | 'plan' | 'develop' | 'repair' | 'review'
+export type IssueRun = {
+  key: string; projectId: string; issue: number; title: string; prompt: string; base: string; fingerprint: string
+}
 const readOnlyMode = (mode?: WorkMode) => mode === 'ask' || mode === 'plan'
 
 export function registerRunEvents(
@@ -30,7 +33,7 @@ export function registerRunEvents(
   runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void, workspaceId?: string) => Promise<number | null | { exitCode: number; commit?: string }>,
   projectRules?: (projectId: string) => { guidance: string; acceptance: string; writableDirectories?: string[] },
   notify?: (run: Run & { conversationId?: string }) => void,
-  worktrees?: { get(id: string, sessionId: string): string | undefined; change(id: string, sessionId: string, remove: boolean): Promise<void> },
+  worktrees?: { get(id: string, sessionId: string): string | undefined; change(id: string, sessionId: string, remove: boolean, workspaceId?: string): Promise<void> },
   verified?: (projectId: string, commit: string) => void,
   checkpoints?: (id: string, runId: string, action: 'before' | 'after' | 'restore') => Promise<string | undefined>,
 ) {
@@ -119,7 +122,13 @@ export function registerRunEvents(
   `), db => db.exec(`CREATE TABLE IF NOT EXISTS run_work_modes (
     run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
     mode TEXT NOT NULL CHECK (mode IN ('ask', 'plan', 'develop', 'repair', 'review'))
-  ) STRICT;`)])
+  ) STRICT;`), db => db.exec(`
+    CREATE TABLE IF NOT EXISTS issue_runs (
+      id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL, fingerprint TEXT NOT NULL
+    ) STRICT;
+  `)])
+  const findIssueRun = db.prepare('SELECT project_id AS projectId, fingerprint FROM issue_runs WHERE id = ?')
+  const insertIssueRun = db.prepare('INSERT INTO issue_runs VALUES (?, ?, ?)')
   const saveMode = db.prepare('INSERT INTO run_work_modes VALUES (?, ?)')
   const loadMode = db.prepare('SELECT mode FROM run_work_modes WHERE run_id = ?')
   const readThread = db.prepare('SELECT thread_id AS id FROM codex_threads WHERE conversation_id = ? AND workspace_id = ?')
@@ -537,7 +546,7 @@ export function registerRunEvents(
   })
 
   function launch(run: Run, agent: AgentAdapter, prompt: string, conversationId: string,
-    workspaceId: string | undefined, release: () => void) {
+    workspaceId: string | undefined, release: () => void, prechecked = false) {
     const id = run.projectId
     const mode = (loadMode.get(run.id) as { mode: WorkMode } | undefined)?.mode
     const history = recentMessages.all(conversationId).reverse()
@@ -575,7 +584,7 @@ export function registerRunEvents(
         try { return Boolean(checkpoints && !await checkpoints(workspaceId ?? id, run.id, phase)) }
         catch { return false }
       }
-      const checkpointSaved = before ? await saveCheckpoint('before') : false
+      const checkpointSaved = prechecked || (before ? await saveCheckpoint('before') : false)
       let status = 'completed'
       try {
         controller.signal.throwIfAborted()
@@ -705,4 +714,51 @@ export function registerRunEvents(
     })
     for (const event of replay.all(runId, after) as RunEvent[]) send(event)
   })
+
+  return async function startIssue(input: IssueRun, verifyBase: () => Promise<boolean>) {
+    const { key, projectId, issue, title, prompt, fingerprint } = input
+    const agent = agents.find(candidate => candidate.id === 'codex' && candidate.workModes)
+    if (!agent || !worktrees || !checkpoints || !gitSnapshot) return { status: 503, message: 'Isolierte Codex-Aufträge sind nicht eingerichtet.' }
+    const previous = findIssueRun.get(key)
+    if (previous && (previous.projectId !== projectId || previous.fingerprint !== fingerprint)) {
+      return { status: 409, message: 'Die Auftragskennung ist bereits belegt.' }
+    }
+    const existing = previous && runById.get(key, projectId)
+    if (existing) return { status: 200, runId: key, conversationId: key }
+    const release = activeAgent || nextQueued.get() ? undefined : acquireProject(projectId)
+    if (!release) return { status: 409, message: 'Ein anderer Auftrag belegt die Laufzeit.' }
+    let started = false
+    try {
+      if (!await verifyBase()) return { status: 409, message: 'Der Basis-Commit oder Arbeitsstand wurde geändert.' }
+      const now = new Date().toISOString()
+      if (!previous) {
+        db.exec('BEGIN IMMEDIATE')
+        insertIssueRun.run(key, projectId, fingerprint)
+        insertChat.run(key, projectId, ('#' + issue + ' ' + title).slice(0, 100), now)
+        db.exec('COMMIT')
+      }
+      await worktrees.change(projectId, key, false, key)
+      const workspace = worktrees.get(projectId, key)
+      if (workspace !== key || await checkpoints(workspace, key, 'before')) {
+        return { status: 409, message: 'Der isolierte Arbeitsstand konnte nicht gesichert werden.' }
+      }
+      if (activeAgent || nextQueued.get()) return { status: 409, message: 'Ein anderer Auftrag belegt die Laufzeit.' }
+      const run = { id: key, projectId, status: 'running' }
+      db.exec('BEGIN IMMEDIATE')
+      insertRun.run(key, projectId, run.status, now)
+      insertLink.run(key, key)
+      storeWorkspace.run(key, workspace)
+      recordInput.run(key, agent.id, prompt)
+      saveMode.run(key, 'develop')
+      db.exec('COMMIT')
+      launch(run, agent, prompt, key, workspace, release, true)
+      started = true
+      return { status: 201, runId: key, conversationId: key }
+    } catch {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      return { status: 409, message: 'Der Issue-Auftrag konnte nicht gestartet werden.' }
+    } finally {
+      if (!started) release()
+    }
+  }
 }

@@ -20,6 +20,7 @@ type Draft = { number: number; head: { sha: string }; html_url: string }
 export function registerGitHub(app: FastifyInstance, options: {
   directory: string
   issueStateDirectory?: string
+  issueRun?: Parameters<typeof registerGitHubIssues>[1]['issueRun']
   token?: string
   allowed: Set<string>
   owner?: { uid: number; gid: number }
@@ -89,6 +90,7 @@ export function registerGitHub(app: FastifyInstance, options: {
 
   if (options.issueStateDirectory) registerGitHubIssues(app, {
     directory: options.issueStateDirectory,
+    issueRun: options.issueRun,
     request: remoteRequest,
     async repository(id) {
       const repo = options.projectExists(id) ? options.repository(id) : undefined

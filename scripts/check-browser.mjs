@@ -243,6 +243,26 @@ try {
   assert.equal(issueAction.body, 'Browser-Kommentar')
   console.log('PASS: mobile Repo-Picker, Branch-SHA und bestätigte Issue-Aktion')
 
+  const jobKey = '12345678-1234-4123-8123-123456789abc'
+  let runRequest
+  await page.route('**/github/issues/7/run-preview', route => route.fulfill({ json: {
+    key: jobKey, fingerprint: 'c'.repeat(64), repository: 'fixture/private', issue: 7,
+    title: issueFixture.title, body: issueFixture.body, base: 'b'.repeat(40), branch: 'devpilot/' + jobKey,
+  } }))
+  await page.route('**/github/issues/7/run', route => {
+    runRequest = route.request().postDataJSON()
+    return route.fulfill({ json: { runId: jobKey, conversationId: jobKey } })
+  })
+  await page.getByRole('button', { name: 'Codex-Auftrag ansehen' }).tap()
+  const runPreview = page.getByRole('region', { name: 'Codex-Auftrag' })
+  await runPreview.getByText('b'.repeat(40)).waitFor()
+  await runPreview.getByText('devpilot/' + jobKey).waitFor()
+  assert.equal(runRequest, undefined)
+  await runPreview.getByRole('button', { name: /Lokalen Schreibauftrag/ }).tap()
+  await page.waitForURL('**/laeufe/' + jobKey + '?session=' + jobKey)
+  assert.deepEqual(runRequest, { key: jobKey, fingerprint: 'c'.repeat(64), base: 'b'.repeat(40), confirmed: true })
+  console.log('PASS: mobile Issue-Vorschau, explizite Bestätigung und Navigation zum Lauf')
+
   console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
 } catch (error) {
   for (const { output } of services) console.error(output)

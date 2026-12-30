@@ -4,6 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Fastify from 'fastify'
+import { createProjectLocks } from '../apps/backend/dist/project-locks.js'
+import { registerRunEvents } from '../apps/backend/dist/run-events.js'
 import { registerGitHub } from '../apps/backend/dist/github-projects.js'
 
 const directory = await mkdtemp(join(tmpdir(), 'devpilot-issues-'))
@@ -14,10 +16,34 @@ const comments = []
 let writes = 0
 let lostResponse = true
 let remoteId = 7
+let base = '1'.repeat(40)
+const workspaces = new Map()
+const effects = []
 
 function open() {
   const app = Fastify()
+  const acquire = createProjectLocks()
+  const start = registerRunEvents(app, directory, id => id === 'project', [{
+    id: 'codex', workModes: true,
+    async run({ projectId, prompt, readOnly }) {
+      assert.equal(readOnly, false)
+      assert.match(prompt, /Initial issue/)
+      effects.push(['agent', projectId])
+    },
+  }], undefined, acquire, async () => ({ head: base, entries: [] }), undefined, undefined, undefined, {
+    get: (id, session) => workspaces.get(id + '/' + session),
+    async change(id, session, remove, workspace) {
+      assert.equal(remove, false)
+      assert.equal(session, workspace)
+      workspaces.set(id + '/' + session, workspace)
+      effects.push(['worktree', workspace])
+    },
+  }, undefined, async (workspace, id, action) => {
+    assert.equal(workspace, id)
+    effects.push([action, id])
+  })
   registerGitHub(app, {
+    issueRun: { revision: async () => base, start },
     directory, issueStateDirectory: directory, token: 'fixture-only', allowed: new Set(['owner/private']),
     projectExists: id => ['project', 'legacy'].includes(id),
     repository: id => ({ slug: 'owner/private', base: 'main', remoteId: id === 'project' ? 7 : undefined }),
@@ -70,6 +96,30 @@ try {
   assert.equal((await app.inject(prefix + '/labels')).json().labels[0], 'bug')
   assert.equal((await post({ action: 'close', number: 1, confirmed: false })).statusCode, 400)
   assert.equal((await post({ action: 'close', number: 1 }, prefix.replace('/project/', '/legacy/'))).statusCode, 403)
+  const previewRoute = prefix + '/1/run-preview'
+  const runRoute = prefix + '/1/run'
+  assert.equal((await app.inject(prefix + '/2/run-preview')).statusCode, 404)
+  const preview = (await app.inject(previewRoute)).json()
+  assert.equal(preview.repository, 'owner/private')
+  assert.equal(preview.branch, 'devpilot/' + preview.key)
+  const submit = (override = {}) => app.inject({ method: 'POST', url: runRoute, payload: {
+    key: preview.key, base: preview.base, fingerprint: preview.fingerprint, confirmed: true, ...override,
+  } })
+  assert.equal((await submit({ confirmed: false })).statusCode, 400)
+  base = '2'.repeat(40)
+  assert.equal((await submit()).statusCode, 409)
+  assert.equal(effects.length, 0)
+  base = preview.base
+  const started = await submit()
+  assert.equal(started.statusCode, 201, started.body)
+  assert.equal(started.json().runId, preview.key)
+  assert.equal((await submit()).statusCode, 200)
+  await app.close()
+  app = open()
+  assert.equal((await submit()).statusCode, 200)
+  assert.deepEqual(effects, [['worktree', preview.key], ['before', preview.key], ['agent', preview.key]])
+  assert.equal(writes, 0)
+
   const create = { key: randomUUID(), action: 'create', title: 'New fixture' }
   assert.equal((await post(create)).statusCode, 502)
   await app.close()

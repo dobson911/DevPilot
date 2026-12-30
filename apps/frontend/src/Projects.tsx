@@ -173,7 +173,7 @@ export default function Projects({ projectId, runId, sessionId, tab }: {
           </div>
           <div hidden={tab !== 'dateien'}><ProjectFiles key={workingProject} projectId={workingProject ?? projectId}
             onDirty={onDirty} onContext={text => { setCodeContext({ workspace: workingProject, text }); window.location.hash = projectLink(projectId, 'arbeit', sessionId) }} /></div>
-          <div hidden={tab !== 'issues'}><ProjectIssues projectId={projectId} visible={tab === 'issues'} /></div>
+          <div hidden={tab !== 'issues'}><ProjectIssues projectId={projectId} visible={tab === 'issues'} dirty={dirtyPaths.size > 0} /></div>
           {tab === 'git' && <>
             <ProjectGit key={'git:' + (workingProject)} projectId={workingProject ?? projectId} />
             <ProjectGitHub key={'github:' + (workspaceId ?? projectId)} projectId={projectId} workspaceId={workspaceId} />

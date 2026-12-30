@@ -119,11 +119,11 @@ const worktrees = terminalRuntime ? {
     const workspace = projects.sessionWorkspace(id, sessionId)
     return workspace?.ready ? workspace.id : undefined
   },
-  async change(id: string, sessionId: string, remove: boolean) {
+  async change(id: string, sessionId: string, remove: boolean, requestedWorkspace?: string) {
     const existing = projects.sessionWorkspace(id, sessionId)
     if (remove && !existing) return
     if (!remove && existing?.ready) return
-    const workspaceId = existing?.id ?? randomUUID()
+    const workspaceId = existing?.id ?? requestedWorkspace ?? randomUUID()
     const base = join(realpathSync(projects.directory), '.worktrees')
     try {
       mkdirSync(base, { recursive: true, mode: 0o750 })
@@ -189,7 +189,7 @@ const deployment = await registerDeployments(app, dataDirectory, {
   } : undefined,
 })
 
-registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+const startIssueRun = registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   agents, access.authorized, acquireProject, terminalRuntime ? async id => {
     const snapshot = await executeProjectGit(terminalRuntime, id, { operation: 'snapshot' })
     return snapshot.result as GitSnapshot | undefined
@@ -207,8 +207,8 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
     return { exitCode: result.exitCode, commit }
   } : undefined, projects.rules, notify, worktrees ? {
     get: worktrees.get,
-    async change(id, sessionId, remove) {
-      const error = await worktrees.change(id, sessionId, remove)
+    async change(id, sessionId, remove, workspaceId) {
+      const error = await worktrees.change(id, sessionId, remove, workspaceId)
       if (error) throw new Error(error)
     },
   } : undefined, deployment.verify, terminalRuntime ? async (id, runId, action) => {
@@ -301,6 +301,13 @@ if (githubTokenFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Pri
 registerGitHub(app, {
   directory: projects.directory,
   issueStateDirectory: dataDirectory,
+  issueRun: terminalRuntime ? {
+    async revision(id) {
+      const result = await executeProjectGit(terminalRuntime, id, { operation: 'revision' })
+      return (result.result as { commit?: string } | undefined)?.commit
+    },
+    start: startIssueRun,
+  } : undefined,
   token: githubTokenFile ? readFileSync(githubTokenFile, 'utf8').trim() : undefined,
   allowed: new Set((process.env.DEVPILOT_GITHUB_REPOSITORIES ?? '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean)),
   owner: agentNetwork ? projectIdentity : undefined,
