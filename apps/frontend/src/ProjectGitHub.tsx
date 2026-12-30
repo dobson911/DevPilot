@@ -223,7 +223,7 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
       </ul>}
     </>}
     {branch && workspaceId && writable && <div className="project-form">
-      <p>Zielbranch <code>{branch.branch}</code></p>
+      <p>Zielbranch <code>{branch.branch}</code> ? PR-Basis <code>{repository.base}</code></p>
       <p>Commit <code>{branch.commit}</code></p>
       <button type="button" className="action" disabled={disabled || busy}
         onClick={() => setConfirmation({ action: 'push', commit: branch.commit, branch: branch.branch })}>Push vorbereiten</button>

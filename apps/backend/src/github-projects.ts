@@ -196,8 +196,8 @@ export function registerGitHub(app: FastifyInstance, options: {
     return repository && options.workspace(workspace)?.projectId === id ? repository : undefined
   }
 
-  async function pullFor(slug: string, branch: string) {
-    const query = new URLSearchParams({ state: 'open', head: slug.split('/')[0] + ':' + branch })
+  async function pullFor(slug: string, branch: string, base?: string) {
+    const query = new URLSearchParams({ state: 'open', head: slug.split('/')[0] + ':' + branch, ...(base ? { base } : {}) })
     return (await github<Draft[]>(slug, '/pulls?' + query.toString()))[0]
   }
 
@@ -215,7 +215,7 @@ export function registerGitHub(app: FastifyInstance, options: {
     try {
       const branch = await options.branch(workspace)
       if (!branchPattern.test(branch.branch) || !shaPattern.test(branch.commit)) throw new Error()
-      const pull = await pullFor(repo.slug, branch.branch)
+      const pull = await pullFor(repo.slug, branch.branch, repo.base)
       if (!pull || !shaPattern.test(pull.head.sha)) return { ...branch, pull: null, checks: [] }
       const result = await github<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>(
         repo.slug, '/commits/' + pull.head.sha + '/check-runs?per_page=30').catch(() => undefined)
@@ -268,9 +268,10 @@ export function registerGitHub(app: FastifyInstance, options: {
           `refs/heads/exported:refs/heads/${branch}`], secret)
         if (action === 'push') return { sha: commit }
       }
-      const pull = await pullFor(repo.slug, branch) ?? await github<Draft>(repo.slug, '/pulls', {
+      const pull = await pullFor(repo.slug, branch, repo.base) ?? await github<Draft>(repo.slug, '/pulls', {
         title, head: branch, base: repo.base, draft: true,
       })
+      if (pull.head.sha !== commit) return reply.code(409).send({ message: 'Der Pull Request zeigt auf einen anderen Commit.' })
       return { number: pull.number, sha: commit }
     } catch (error) {
       return reply.code(422).send({ message: error instanceof Error && /^GitHub antwortete mit HTTP \d{3}\.$/u.test(error.message)
