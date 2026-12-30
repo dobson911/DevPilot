@@ -226,9 +226,9 @@ export function registerGitHub(app: FastifyInstance, options: {
     }
   })
 
-  app.post<Params & { Body: { title: string; commit: string; confirmed: true } }>('/api/projects/:id/github/:workspace', {
-    schema: { body: { type: 'object', additionalProperties: false, required: ['title', 'commit', 'confirmed'],
-      properties: { title: { type: 'string', minLength: 1, maxLength: 140 },
+  app.post<Params & { Body: { title?: string; commit: string; branch?: string; confirmed: true; action?: 'push' | 'draft' } }>('/api/projects/:id/github/:workspace', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['commit', 'confirmed'],
+      properties: { action: { enum: ['push', 'draft'] }, branch: { type: 'string', maxLength: 60 }, title: { type: 'string', minLength: 1, maxLength: 140 },
         commit: { type: 'string', pattern: '^[a-f0-9]{40}$' }, confirmed: { const: true } } } },
   }, async (request, reply) => {
     const { id, workspace } = request.params
@@ -236,8 +236,9 @@ export function registerGitHub(app: FastifyInstance, options: {
     const inspect = options.branch
     const secret = repo && credential(repo.slug)
     if (!repo || !inspect || !secret) return reply.code(403).send({ message: 'Dieses Repository ist für GitHub-Schreibaktionen nicht freigegeben.' })
-    const title = request.body.title.trim()
-    if (!title) return reply.code(400).send({ message: 'Gib dem Pull Request einen Titel.' })
+    const action = request.body.action
+    const title = request.body.title?.trim()
+    if (action !== 'push' && !title) return reply.code(400).send({ message: 'Gib dem Pull Request einen Titel.' })
     const unlock = options.acquireProject(id)
     if (!unlock) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
     let temp: string | undefined
@@ -246,20 +247,27 @@ export function registerGitHub(app: FastifyInstance, options: {
         return reply.code(409).send({ message: 'Die GitHub-Repository-ID stimmt nicht mit dem Import überein.' })
       }
       const { branch, commit, bundle } = await inspect(workspace, request.body.commit)
-      if (!branchPattern.test(branch) || commit !== request.body.commit || !bundle || bundle.length > 700000) {
+      if (!branchPattern.test(branch) || (action && branch !== request.body.branch) || commit !== request.body.commit || (action !== 'draft' && (!bundle || bundle.length > 700000))) {
         return reply.code(409).send({ message: 'Der Commit hat sich geändert oder der Branch überschreitet das Exportlimit.' })
       }
-      temp = await mkdtemp(join(directory, '.github-push-'))
-      const file = join(temp, 'commits.bundle')
-      await writeFile(file, Buffer.from(bundle, 'base64'), { flag: 'wx' })
-      await mkdir(join(temp, 'template'))
-      await runGit(temp, ['init', '--bare', '--template=' + join(temp, 'template')])
-      await runGit(temp, ['fetch', '--no-tags', file, 'HEAD:refs/heads/exported'])
-      if (await runGit(temp, ['rev-parse', 'refs/heads/exported']) !== commit) {
-        return reply.code(409).send({ message: 'Der exportierte Commit stimmt nicht mit der Freigabe überein.' })
+      if (action === 'draft') {
+        const ref = await github<{ object?: { sha?: string } }>(repo.slug,
+          '/git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/'))
+        if (ref.object?.sha !== commit) return reply.code(409).send({ message: 'Der Zielbranch hat einen anderen Commit.' })
+      } else {
+        temp = await mkdtemp(join(directory, '.github-push-'))
+        const file = join(temp, 'commits.bundle')
+        await writeFile(file, Buffer.from(bundle!, 'base64'), { flag: 'wx' })
+        await mkdir(join(temp, 'template'))
+        await runGit(temp, ['init', '--bare', '--template=' + join(temp, 'template')])
+        await runGit(temp, ['fetch', '--no-tags', file, 'HEAD:refs/heads/exported'])
+        if (await runGit(temp, ['rev-parse', 'refs/heads/exported']) !== commit) {
+          return reply.code(409).send({ message: 'Der exportierte Commit stimmt nicht mit der Freigabe überein.' })
+        }
+        await runGit(temp, ['push', '--', `https://github.com/${repo.slug}.git`,
+          `refs/heads/exported:refs/heads/${branch}`], secret)
+        if (action === 'push') return { sha: commit }
       }
-      await runGit(temp, ['push', '--', `https://github.com/${repo.slug}.git`,
-        `refs/heads/exported:refs/heads/${branch}`], secret)
       const pull = await pullFor(repo.slug, branch) ?? await github<Draft>(repo.slug, '/pulls', {
         title, head: branch, base: repo.base, draft: true,
       })

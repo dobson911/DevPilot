@@ -13,6 +13,7 @@ const calls = []
 let created = false
 let expired = false
 let checksForbidden = false
+let remoteSha = commit
 registerGitHub(app, {
   directory, token: 'fixture-only', allowed: new Set(['owner/private']),
   projectExists: id => id === 'project' || id === 'other',
@@ -37,6 +38,7 @@ registerGitHub(app, {
       created = true
       return Response.json({ number: 7, head: { sha: commit } })
     }
+    if (link.pathname.includes('/git/ref/heads/')) return Response.json({ object: { sha: remoteSha } })
     if (link.pathname.endsWith('/pulls')) return Response.json(created ? [{ number: 7, head: { sha: commit } }] : [])
     if (link.pathname.endsWith('/check-runs')) {
       if (checksForbidden) return new Response(null, { status: 403 })
@@ -65,7 +67,17 @@ try {
     payload: { title: 'Review', commit: sha, confirmed: true } })
   assert.equal((await submit('/api/projects/other/github/workspace')).statusCode, 403)
   assert.equal((await submit(url, 'b'.repeat(40))).statusCode, 409)
-  assert.equal((await submit(url)).json().number, 7)
+  const publish = (action, branch = branchName) => app.inject({ method: 'POST', url, payload: { title: 'Review', commit, branch, confirmed: true, action } })
+  assert.equal((await publish('push', branchName.replace(/22$/, '33'))).statusCode, 409)
+  assert.equal((await publish('push')).json().sha, commit)
+  assert.equal(created, false)
+  const pushes = calls.filter(call => call.args[0] === 'push').length
+  remoteSha = 'b'.repeat(40)
+  assert.equal((await publish('draft')).statusCode, 409)
+  assert.equal(created, false)
+  remoteSha = commit
+  assert.equal((await publish('draft')).json().number, 7)
+  assert.equal(calls.filter(call => call.args[0] === 'push').length, pushes)
   const push = calls.find(call => call.args[0] === 'push')
   assert.ok(push.args.includes('refs/heads/exported:refs/heads/' + branchName))
   assert.equal((await app.inject(url)).json().checks[0].conclusion, 'success')

@@ -284,7 +284,8 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           {run.status === 'interrupted' && run.conversationId && <button className="action" type="button"
             onClick={() => void readRetryDraft(run.id)}>Unterbrochenen Auftrag als Entwurf laden</button>}
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
-          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId} />}
+          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
+            dirty={dirty} verify={!busy && conversation === run.conversationId && !run.checkName ? () => { void start('test') } : undefined} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

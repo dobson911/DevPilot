@@ -146,7 +146,7 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
   </section>
 }
 
-export default function ProjectGitHub({ projectId, workspaceId }: { projectId: string; workspaceId?: string }) {
+export default function ProjectGitHub({ projectId, workspaceId, updateKey, disabled }: { projectId: string; workspaceId?: string; updateKey?: string; disabled?: boolean }) {
   const [repository, setRepository] = useState<{ slug: string; base: string }>()
   const [writable, setWritable] = useState(false)
   const [branch, setBranch] = useState<Branch>()
@@ -154,6 +154,8 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [pushed, setPushed] = useState<string>()
+  const [confirmation, setConfirmation] = useState<{ action: 'push' | 'draft'; commit: string; branch: string }>()
   const route = `/api/projects/${projectId}/github`
 
   useEffect(() => {
@@ -179,23 +181,26 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
 
     void read()
     return () => controller.abort()
-  }, [route, workspaceId, refresh])
+  }, [route, workspaceId, refresh, updateKey])
 
-  async function openPull(commit: string) {
+  async function publish(action: 'push' | 'draft', commit: string) {
+    if (disabled || busy || branch?.commit !== commit) return
     setBusy(true)
     setError('')
     try {
       const response = await fetch(route + '/' + workspaceId, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, commit, confirmed: true }),
+        body: JSON.stringify({ action, branch: branch.branch, ...(action === 'draft' ? { title } : {}), commit, confirmed: true }),
       })
       const result = await response.json() as { message?: string; number?: number; sha?: string }
       if (!response.ok) throw new Error(result.message ?? 'Pull Request konnte nicht erstellt werden.')
       const { number, sha } = result
+      if (action === 'push' && sha === commit) setPushed(commit)
       if (typeof number === 'number' && Number.isSafeInteger(number) && number > 0 && sha === commit) {
         setBranch(previous => previous?.commit === commit ? { ...previous, pull: { number, sha } } : previous)
       }
-      setTitle('')
+      if (action === 'draft') setTitle('')
+      setConfirmation(undefined)
       setRefresh(value => value + 1)
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Pull Request konnte nicht erstellt werden.')
@@ -217,16 +222,26 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
         {branch.checks.map((check, index) => <li key={check.name + index}>{check.name} · {check.conclusion ?? check.status}</li>)}
       </ul>}
     </>}
-    {branch && workspaceId && writable && <form className="project-form" onSubmit={event => {
-      event.preventDefault()
-      if (!busy && title.trim()) void openPull(branch.commit)
-    }}>
+    {branch && workspaceId && writable && <div className="project-form">
+      <p>Zielbranch <code>{branch.branch}</code></p>
+      <p>Commit <code>{branch.commit}</code></p>
+      <button type="button" className="action" disabled={disabled || busy}
+        onClick={() => setConfirmation({ action: 'push', commit: branch.commit, branch: branch.branch })}>Push vorbereiten</button>
+      {pushed === branch.commit && <p role="status">Push bestätigt.</p>}
       <label htmlFor="github-pr-title">Titel des Pull Requests</label>
       <input id="github-pr-title" value={title} onChange={event => setTitle(event.target.value)} maxLength={140} />
-      <button className="action" disabled={busy || !title.trim()}>
-        {branch.commit.slice(0, 12)} pushen und Entwurfs-PR öffnen
-      </button>
-    </form>}
+      <button type="button" className="action" disabled={disabled || busy || !title.trim()}
+        onClick={() => setConfirmation({ action: 'draft', commit: branch.commit, branch: branch.branch })}>Entwurfs-PR vorbereiten</button>
+      {confirmation && <section aria-label="GitHub-Bestätigung">
+        <p>{repository.slug} · {confirmation.branch} · <code>{confirmation.commit}</code></p>
+        <button type="button" className="action" disabled={disabled || busy || confirmation.commit !== branch.commit ||
+          confirmation.branch !== branch.branch || (confirmation.action === 'draft' && !title.trim())}
+          onClick={() => void publish(confirmation.action, confirmation.commit)}>
+          {confirmation.action === 'push' ? 'Push bestätigen' : 'Entwurfs-PR bestätigen'}
+        </button>
+        <button type="button" className="action" disabled={busy} onClick={() => setConfirmation(undefined)}>Abbrechen</button>
+      </section>}
+    </div>}
     {error && <p role="alert">{error}</p>}
   </section>
 }

@@ -1,12 +1,15 @@
+import ProjectGitHub from './ProjectGitHub'
+import { projectLink } from './project-navigation'
 import { useEffect, useState } from 'react'
 import { runStatusLabels } from './runStatusLabels'
 
 type Change = { path: string; previouslyChanged: boolean; before?: string; after?: string; fingerprint?: string }
 
-export default function RunReview({ projectId, workspaceId, runId, sessionId }: { projectId: string; workspaceId: string; runId: string; sessionId: string }) {
+export default function RunReview({ projectId, workspaceId, runId, sessionId, dirty, verify }: { projectId: string; workspaceId: string; runId: string; sessionId: string; dirty?: boolean; verify?(): void }) {
   const [review, setReview] = useState<Change[] | null>()
   const [verifications, setVerifications] = useState<{ id: string; name: string; status: string }[]>([])
   const [selected, setSelected] = useState<string[]>([])
+  const [commitSha, setCommitSha] = useState<string>()
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -39,6 +42,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
   }, [projectId, runId])
 
   async function commit() {
+    if (dirty || busy) return
     setBusy(true)
     setError('')
     try {
@@ -50,6 +54,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
       })
       const result = await response.json() as { commit?: string; message?: string }
       if (!response.ok || !result.commit) throw new Error(result.message ?? 'Commit fehlgeschlagen.')
+      setCommitSha(result.commit)
       setNotice(`Commit ${result.commit.slice(0, 7)} erstellt.`)
       setSelected([])
       setMessage('')
@@ -61,6 +66,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
   }
 
   async function restore() {
+    if (dirty || busy) return
     setBusy(true)
     setError('')
     try {
@@ -104,6 +110,11 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
           </details>
         </div>
       ))}
+      <div className="editor-actions">
+        {verify && <button type="button" className="action" disabled={busy || dirty} onClick={verify}>Tests starten</button>}
+        <a className="action" href={projectLink(projectId, 'vorschau', sessionId)}>Vorschau der Session</a>
+      </div>
+      {dirty && <p>Speichere oder verwirf deine Dateientwürfe vor einer Git-Aktion.</p>}
       {verifications.length > 0 && <>
         <h4>Prüfergebnisse</h4>
         <ul className="chat-messages">
@@ -118,7 +129,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
         {confirmRestore ? <>
           <p>Projektdateien auf den Stand vor diesem Agentenlauf zurücksetzen?</p>
           <div className="session-actions">
-            <button type="button" className="action" disabled={busy} onClick={() => void restore()}>Wiederherstellung bestätigen</button>
+            <button type="button" className="action" disabled={busy || dirty} onClick={() => void restore()}>Wiederherstellung bestätigen</button>
             <button type="button" className="action" disabled={busy} onClick={() => setConfirmRestore(false)}>Abbrechen</button>
           </div>
         </> : <button type="button" className="action" disabled={busy}
@@ -126,12 +137,18 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId }: 
       </div>}
       {selected.length > 0 && <form className="project-form" onSubmit={event => {
         event.preventDefault()
-        if (!busy && message.trim()) void commit()
+        if (!busy && !dirty && message.trim()) void commit()
       }}>
         <label htmlFor="run-commit-message">Commit-Nachricht</label>
         <input id="run-commit-message" value={message} maxLength={300} onChange={event => setMessage(event.target.value)} />
-        <button className="action" disabled={busy || !message.trim()}>Auswahl committen</button>
+        {!message && <button type="button" className="action" onClick={() =>
+          setMessage(selected.length === 1 ? ('Update ' + selected[0]).slice(0, 300) :
+            'Update ' + selected.length + ' files from agent run')
+        }>Commit-Vorschlag einsetzen</button>}
+        <button className="action" disabled={busy || dirty || !message.trim()}>Auswahl committen</button>
       </form>}
+      {workspaceId !== projectId && <ProjectGitHub projectId={projectId} workspaceId={workspaceId}
+        updateKey={commitSha} disabled={dirty || busy} />}
     </section>
   )
 }
