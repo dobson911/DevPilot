@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 
+const logoutKey = 'devpilot:logout'
+
 type Session = { required: boolean; authenticated: boolean }
 
 export default function SessionGate({ children }: { children: ReactNode }) {
@@ -31,6 +33,27 @@ export default function SessionGate({ children }: { children: ReactNode }) {
     return () => controller.abort()
   }, [attempt])
 
+  useEffect(() => {
+    function clear(event: StorageEvent) {
+      if (event.key === logoutKey && event.newValue) {
+        setSession({ required: true, authenticated: false })
+        setPassword('')
+      }
+    }
+    function recheck(event: PageTransitionEvent) {
+      if (event.persisted) {
+        setSession(undefined)
+        setAttempt(previous => previous + 1)
+      }
+    }
+    window.addEventListener('storage', clear)
+    window.addEventListener('pageshow', recheck)
+    return () => {
+      window.removeEventListener('storage', clear)
+      window.removeEventListener('pageshow', recheck)
+    }
+  }, [])
+
   async function changeSession(event: FormEvent<HTMLFormElement>, mode: 'login' | 'logout') {
     event.preventDefault()
     if (busy) return
@@ -51,6 +74,9 @@ export default function SessionGate({ children }: { children: ReactNode }) {
         return
       }
       setSession(result as Session)
+      if (mode === 'logout') {
+        try { localStorage.setItem(logoutKey, String(Date.now())) } catch { /* The server session is already revoked. */ }
+      }
     } catch {
       setError('DevPilot ist momentan nicht erreichbar.')
     } finally {

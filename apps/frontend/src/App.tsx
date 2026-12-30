@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import AppUpdates from './AppUpdates'
 import SystemStatus from './SystemStatus'
 import ProjectNotifications from './ProjectNotifications'
 import ConnectionDiagnostics from './ConnectionDiagnostics'
@@ -41,6 +42,7 @@ function Dashboard() {
 
 function App() {
   const [page, setPage] = useState(currentPage)
+  const [dirty, setDirty] = useState(false)
 
   useEffect(() => {
     function onNavigate() {
@@ -77,10 +79,11 @@ function App() {
       </nav>
       <main id="main-content" tabIndex={-1}>
         <h1>{page.title}</h1>
+        <AppUpdates dirty={dirty} />
         {page.path === '#/' && <Dashboard />}
-        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} tab={page.tab} />}
+        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} tab={page.tab} onDirtyChange={setDirty} />}
         {page.path === '#/sessions' && <Sessions />}
-        {page.path === '#/einstellungen' && <><ConnectionDiagnostics /><ProviderSettings /><ProjectNotifications /></>}
+        {page.path === '#/einstellungen' && <><section className="panel"><h2>App installieren</h2><p>Auf Android in Chrome das Menü öffnen und App installieren oder Zum Startbildschirm hinzufügen wählen.</p></section><ConnectionDiagnostics /><ProviderSettings /><ProjectNotifications /></>}
       </main>
     </div>
   )

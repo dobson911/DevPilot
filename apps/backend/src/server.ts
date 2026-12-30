@@ -30,6 +30,12 @@ const app = Fastify({
 });
 
 registerApiContract(app)
+app.addHook('onRequest', async (request, reply) => {
+  const generation = request.headers['x-devpilot-api']
+  if (generation !== undefined && generation !== '1' && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+    return reply.code(409).send({ code: 'CLIENT_UPDATE_REQUIRED', message: 'Lade DevPilot neu, um weiterzuarbeiten.' })
+  }
+})
 await app.register(websocket, { options: { maxPayload: 4096 } })
 
 const bindHost = process.env.DEVPILOT_BIND_HOST ?? '127.0.0.1'

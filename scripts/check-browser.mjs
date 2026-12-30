@@ -263,6 +263,34 @@ try {
   assert.deepEqual(runRequest, { key: jobKey, fingerprint: 'c'.repeat(64), base: 'b'.repeat(40), confirmed: true })
   console.log('PASS: mobile Issue-Vorschau, explizite Bestätigung und Navigation zum Lauf')
 
+  const manifest = await (await page.request.get(origin + '/manifest.webmanifest')).json()
+  assert.equal(manifest.id, '/')
+  assert.equal(manifest.display, 'standalone')
+  assert.ok(manifest.icons.some(icon => icon.purpose === 'maskable'))
+  const stale = await page.request.post(origin + '/api/projects', {
+    headers: { 'X-DevPilot-API': '0' }, data: { name: 'Must not create' },
+  })
+  assert.equal(stale.status(), 409)
+  assert.equal((await stale.json()).code, 'CLIENT_UPDATE_REQUIRED')
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register('/notifications-sw.js')
+    await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller) await new Promise(resolve =>
+      navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }))
+    await fetch('/api/session')
+  })
+  assert.deepEqual(await page.evaluate(async () => {
+    const keys = await caches.keys()
+    return (await Promise.all(keys.map(async key => (await (await caches.open(key)).keys()).map(request => request.url))))
+      .flat().filter(url => new URL(url).pathname.startsWith('/api/'))
+  }), [])
+  await context.setOffline(true)
+  const offlineStatus = await page.evaluate(async () => (await fetch('/api/projects', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'offline' }),
+  })).status)
+  assert.equal(offlineStatus, 503)
+  await context.setOffline(false)
+  console.log('PASS: manifest, stale client, private API cache exclusion and offline write rejection')
   console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
 } catch (error) {
   for (const { output } of services) console.error(output)

@@ -19,13 +19,18 @@ function projectDate(project: Project) {
   return <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleString('de-DE')}</time>
 }
 
-export default function Projects({ projectId, runId, sessionId, tab }: {
-  projectId: string | null; runId?: string; sessionId?: string; tab: ProjectTab
+export default function Projects({ projectId, runId, sessionId, tab, onDirtyChange }: {
+  projectId: string | null; runId?: string; sessionId?: string; tab: ProjectTab; onDirtyChange(dirty: boolean): void
 }) {
   const [workspaceId, setWorkspaceId] = useState<string>()
   const workingProject = workspaceId ?? projectId
   const [codeContext, setCodeContext] = useState<{ workspace: string | null; text: string }>()
   const [dirtyPaths, setDirtyPaths] = useState<Set<string>>(() => new Set())
+  const hasDrafts = dirtyPaths.size > 0
+  useEffect(() => {
+    onDirtyChange(hasDrafts)
+    return () => onDirtyChange(false)
+  }, [hasDrafts, onDirtyChange])
   const onDirty = useCallback((path: string, dirty: boolean) => {
     setDirtyPaths(previous => {
       const next = new Set(previous)
