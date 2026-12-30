@@ -43,6 +43,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
       let threadId: string | undefined
       let turnId: string | undefined
       let reply = ''
+      let usage: { turnId: string; total: number } | undefined
       let terminal: { id: string; status: unknown } | undefined
       let interruptSent = false
       let interruptAck: Promise<Record<string, unknown>> | undefined
@@ -115,6 +116,13 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
           return
         }
         if (!threadId || params?.threadId !== threadId) return
+        if (method === 'thread/tokenUsage/updated' && typeof params.turnId === 'string') {
+          const totals = (params.tokenUsage as { total?: { totalTokens?: unknown } } | undefined)?.total
+          const total = totals?.totalTokens
+          if (typeof total === 'number' && Number.isSafeInteger(total) && total >= 0) {
+            usage = { turnId: params.turnId, total }
+          }
+        }
         if (method === 'turn/completed') {
           const turn = params.turn
           if (!turn || typeof turn !== 'object' || !('status' in turn)) return
@@ -145,6 +153,9 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
           ? await call('thread/resume', { ...configuration, threadId: session.threadId, excludeTurns: true })
           : await call('thread/start', { ...configuration, ephemeral: false })
         threadId = entity(thread.thread)
+        if (typeof thread.model === 'string' && /^[a-z0-9._:/-]{1,100}$/iu.test(thread.model)) {
+          request.onProgress('Codex-Thread-Modell: ' + thread.model)
+        }
         if (session.threadId && session.threadId !== threadId) throw new Error('Unexpected Codex thread.')
         if (!session.threadId) session.saveThread(threadId)
         request.onProgress(session.threadId ? 'Codex-Sitzung fortgesetzt.' : 'Codex-Sitzung gestartet.')
@@ -159,6 +170,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
         if (interruptAck) await interruptAck
         request.signal.throwIfAborted()
         if (terminal?.id !== turnId || terminal.status !== 'completed') throw new Error('Codex turn failed.')
+        if (usage?.turnId === turnId) request.onProgress('Codex meldet Token im Thread: ' + usage.total)
         if (reply) request.onReply?.(reply)
       } finally {
         clearTimeout(timeout)

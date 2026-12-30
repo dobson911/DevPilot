@@ -95,6 +95,16 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string; workModes?: boolean }[]>([])
   const [agentId, setAgentId] = useState('')
+  const [planConnected, setPlanConnected] = useState<boolean>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch('/api/credentials', { signal: controller.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) return
+      const status = await response.json() as { chatgptPlan?: { connected?: boolean } }
+      if (!controller.signal.aborted) setPlanConnected(status.chatgptPlan?.connected)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [])
   const [mode, setMode] = useState('ask')
   const [confirmed, setConfirmed] = useState(false)
   const hasModes = agents.some(agent => agent.id === agentId && agent.workModes)
@@ -243,7 +253,9 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
             </select>
             {writes && <label><input type="checkbox" checked={confirmed}
               onChange={event => setConfirmed(event.target.checked)} /> Schreibzugriff für diesen Lauf erlauben</label>}
-            <p>Modell, Abo-Berechtigung und Restkontingent sind hier nicht verifiziert.</p>
+            {planConnected === false && <p>ChatGPT-Abo nicht verbunden. <a href="#/einstellungen">Verbindung einrichten</a></p>}
+            {planConnected === true && <p>Eine ChatGPT-Abo-Verbindung ist gespeichert.</p>}
+            <p>Restkontingent unbekannt. Das gemeldete Thread-Modell und die Token-Anzahl erscheinen in der Live-Ausgabe.</p>
           </>}
           {codeContext && <details open>
             <summary>Code-Kontext für diesen Lauf</summary>

@@ -20,7 +20,7 @@ try {
       appendFileSync('requests.jsonl', line + '\\n')
       const { id, method, params } = request
       if (method === 'initialize') send({ id, result: {} })
-      if (method === 'thread/start' || method === 'thread/resume') send({ id, result: { thread } })
+      if (method === 'thread/start' || method === 'thread/resume') send({ id, result: { thread, model: 'fixture-model' } })
       if (method === 'turn/start') {
         turn = { id: 'turn-1' }
         send({ id, result: { turn } })
@@ -31,6 +31,8 @@ try {
         } else if (params.input[0].text !== 'hold') {
           send({ id: 'approval-1', method: 'item/commandExecution/requestApproval', params: { threadId: thread.id, turnId: turn.id } })
           send({ method: 'item/completed', params: { threadId: thread.id, turnId: turn.id, item: { type: 'agentMessage', text: 'reply' } } })
+          send({ method: 'thread/tokenUsage/updated', params: { threadId: thread.id, turnId: turn.id,
+            tokenUsage: { total: { totalTokens: 42 } } } })
           send({ method: 'turn/completed', params: { threadId: thread.id, turn: { ...turn, status: 'completed' } } })
         }
       }
@@ -45,18 +47,21 @@ try {
     })
   `)
   const replies = []
+  const progress = []
   let threadId
   const adapter = createCodexAppServer(process.execPath, () => directory)
   function run(prompt, signal = new AbortController().signal, onApproval) {
     return adapter.run({
       projectId: fixture, signal, prompt: 'legacy: ' + prompt,
-      onApproval, onProgress() {}, onReply: message => replies.push(message),
+      onApproval, onProgress(message) { progress.push(message) }, onReply: message => replies.push(message),
       session: { threadId, currentPrompt: prompt, saveThread: id => { threadId = id } },
     })
   }
   await run('first')
   await run('second')
   assert.deepEqual(replies, ['reply', 'reply'])
+  assert.ok(progress.includes('Codex-Thread-Modell: fixture-model'))
+  assert.ok(progress.includes('Codex meldet Token im Thread: 42'))
   await assert.rejects(run('crash'))
   const controller = new AbortController()
   const held = run('hold', controller.signal)
