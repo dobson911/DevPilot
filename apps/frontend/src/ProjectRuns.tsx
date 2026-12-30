@@ -1,3 +1,4 @@
+import RunRecovery from './RunRecovery'
 import RunApprovals from './RunApprovals'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runStatusLabels } from './runStatusLabels'
@@ -281,10 +282,12 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
           <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onStatus={updateRun} />
+          {run.status === 'recovery_required' && <RunRecovery key={run.id} projectId={projectId} runId={run.id}
+            onResolved={() => updateRun(run.id, 'interrupted')} />}
           {run.status === 'interrupted' && run.conversationId && <button className="action" type="button"
             onClick={() => void readRetryDraft(run.id)}>Unterbrochenen Auftrag als Entwurf laden</button>}
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
-          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
+          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && run.status !== 'recovery_required' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
             dirty={dirty} verify={!busy && conversation === run.conversationId && !run.checkName ? () => { void start('test') } : undefined} />}
         </section>
       )}

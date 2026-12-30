@@ -238,9 +238,40 @@ export function registerRunEvents(
     }
   }
 
-  for (const run of db.prepare("SELECT id, project_id AS projectId, status FROM runs WHERE status = 'running'").all() as Run[]) {
-    publish(run, 'status', 'interrupted')
+  const recoveryLocks = new Map<string, () => void>()
+  const recoverable = db.prepare("SELECT id, project_id AS projectId, status FROM runs WHERE status IN ('running', 'recovery_required')")
+  for (const run of recoverable.all() as Run[]) {
+    const needsReview = Boolean(retryInput.get(run.id) || findCheck.get(run.id))
+    if (needsReview && !recoveryLocks.has(run.projectId)) {
+      const release = acquireProject(run.projectId)
+      if (!release) throw new Error('Could not reserve recovered workspace.')
+      recoveryLocks.set(run.projectId, release)
+    }
+    if (run.status === 'running') publish(run, 'status', needsReview ? 'recovery_required' : 'interrupted')
   }
+
+  type RecoveryParams = { id: string; runId: string }
+  app.get<{ Params: RecoveryParams }>('/api/projects/:id/runs/:runId/recovery', async (request, reply) => {
+    const { id, runId } = request.params
+    const run = runById.get(runId, id)
+    if (run?.status !== 'recovery_required') return reply.code(404).send({ message: 'Keine Wiederaufnahme erforderlich.' })
+    const workspace = findWorkspace.get(runId)?.workspaceId
+    const snapshot = await gitSnapshot?.(typeof workspace === 'string' ? workspace : id).catch(() => undefined)
+    return { head: snapshot?.head ?? null, changedPaths: snapshot?.entries.map(entry => entry.path) ?? [] }
+  })
+  app.post<{ Params: RecoveryParams; Body: { confirmed: true } }>('/api/projects/:id/runs/:runId/recovery', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['confirmed'], properties: { confirmed: { const: true } } } },
+  }, async (request, reply) => {
+    const { id, runId } = request.params
+    const run = runById.get(runId, id) as Run | undefined
+    if (run?.status !== 'recovery_required') return reply.code(409).send({ message: 'Dieser Lauf wartet nicht auf Abgleich.' })
+    publish(run, 'status', 'interrupted')
+    if (!recoverable.all().some(other => other.projectId === id && other.status === 'recovery_required')) {
+      recoveryLocks.get(id)?.()
+      recoveryLocks.delete(id)
+    }
+    return { status: 'interrupted' }
+  })
 
   app.addHook('onClose', async () => {
     clearInterval(queueTimer)
