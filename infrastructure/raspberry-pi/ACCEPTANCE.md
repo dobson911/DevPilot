@@ -40,3 +40,34 @@ Für die Abnahme den wiederhergestellten Ordner in einer getrennten Testinstanz 
 | Projekt, Codex, Live-Ausgabe und Vorschau über Mobilfunk | Offen |
 | RAM und Speicher auf Raspberry Pi 4B | Offen |
 | Backup und Wiederherstellung auf Raspberry Pi 4B | Offen |
+
+## 2.0-Freigabeprotokoll
+
+Den exakten Kandidaten-Commit, die CI-Laufnummern, den Pi-Stack, Android-/Chrome-Version, Testdatum und die beobachteten Ergebnisse festhalten. Für alle mobilen Schreibtests ein freigegebenes Testrepo verwenden. Die Freigabe erfordert einen realen Test mit dem verwalteten Codex-Worker.
+
+| QA-Bereich | Nachweis auf Pi und Motorola |
+|---|---|
+| Architektur | Vorhandene Daten in einer isolierten Instanz migrieren. Projekt, Session und Ereignisse nach einem Neustart kontrollieren. |
+| Codex | Anmeldung mit ChatGPT, Lese- und bestätigter Schreibmodus, neuer Thread, Resume nach Neustart, einmalige Freigabe, Ablauf und Abbruch. |
+| GitHub | Repo und Branch importieren, Issue-Auftrag bestätigen, Worktree und Checkpoint prüfen, Diff lesen, committen, Push und Entwurfs-PR getrennt bestätigen. |
+| Mobile Bedienung | Android-Installation, Startbildschirm, Einhandnavigation, Rückkehr in die Session, Neuladen und App beenden. |
+| Funktionen | Datei nach dem Speichern erneut öffnen, Testlauf, Vorschau, Checkpoint und GitHub-Link verifizieren. |
+| Automatisierung | Bestaetigung wiederholen und nur einen lokalen Auftrag nachweisen. Beim Netzwechsel läuft der Auftrag weiter. |
+| Fehlerbehandlung | Worker im Teststack während eines Laufs stoppen, Abgleich prüfen, Wiederholung bewusst auslösen. Fehlende Berechtigung und Rate-Limit mit Fixture dokumentieren. |
+| Betrieb | Privaten HTTPS-Zugang, Installations-Preflight, Neustart, verschlüsselten Restore in separatem Verzeichnis und RPO/RTO prüfen. |
+| Erweiterbarkeit | Vorhandene Provider- und API-Fixtures ausführen. Optionalen Provider deaktiviert lassen und gleichen Projektablauf erneut prüfen. |
+
+### Fünf Kernabläufe
+
+1. **Repo öffnen:** Testrepo importieren, erwarteten Branch und SHA vergleichen.
+2. **Issue an Codex:** Kontext und Basis prüfen, genau einmal bestätigen, Worktree und Checkpoint nachweisen.
+3. **Session fortsetzen:** App beenden, Netz wechseln, DevPilot erneut öffnen und den richtigen Verlauf samt Worktree prüfen.
+4. **Datei bearbeiten:** Speichern, erneut öffnen und den Inhalt kontrollieren. Einen zweiten Stand für den Konflikttest verwenden. Offline darf keine neue Schreibaktion entstehen.
+5. **Review und Push:** Aktuellen Diff prüfen, Auswahl committen, Zielbranch und SHA bestätigen, Entwurfs-PR separat bestätigen und Link öffnen.
+
+### Abnahmegrenzen dokumentieren
+
+- Testbericht für jeden Pflichtpunkt mit **bestanden**, **fehlgeschlagen** oder **offen** ergänzen. Nur tatsächlich beobachtete Ergebnisse als bestanden markieren.
+- Bei PWA-Tests abmelden, App neu öffnen und prüfen, dass private Inhalte und Vorschauen offline nicht erscheinen. Einen ungespeicherten Entwurf behalten, während der Service Worker ein Update anbietet.
+- Reboot, Restore und Rollback im separaten Teststack durchführen. Nach dem Restore Session-Metadaten und nicht committete Dateiänderungen erneut prüfen.
+- Nutzerwertung und Freigabe durch den Eigentümer separat festhalten. Die funktionale Baseline aus #32 dient als Referenz.
