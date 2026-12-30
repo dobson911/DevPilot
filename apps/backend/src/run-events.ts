@@ -148,7 +148,7 @@ export function registerRunEvents(
     LEFT JOIN run_verifications v ON v.run_id = r.id
     LEFT JOIN conversation_runs source ON source.run_id = v.agent_run_id
     WHERE c.id IS NOT NULL OR k.run_id IS NOT NULL
-    ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.rowid DESC LIMIT 20
+    ORDER BY (r.status IN ('running', 'recovery_required')) DESC, r.created_at DESC, r.rowid DESC LIMIT 20
   `)
   const storeVerification = db.prepare('INSERT INTO run_verifications VALUES (?, ?)')
   const verificationSource = db.prepare(`
@@ -185,7 +185,8 @@ export function registerRunEvents(
   const insertCheck = db.prepare('INSERT INTO run_checks VALUES (?, ?)')
   const findCheck = db.prepare('SELECT name AS checkName FROM run_checks WHERE run_id = ?')
   const insertRun = db.prepare('INSERT INTO runs (id, project_id, status, created_at) VALUES (?, ?, ?, ?)')
-  const latestRun = db.prepare('SELECT id, project_id AS projectId, status FROM runs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+  const latestRun = db.prepare(`SELECT id, project_id AS projectId, status FROM runs WHERE project_id = ?
+    ORDER BY (status = 'recovery_required') DESC, created_at DESC, rowid DESC LIMIT 1`)
   const insertEvent = db.prepare(`
     INSERT INTO run_events (run_id, sequence, type, message, timestamp)
     SELECT ?, COALESCE(MAX(sequence), 0) + 1, ?, ?, ? FROM run_events WHERE run_id = ?

@@ -198,6 +198,7 @@ try {
   simulatedCrash.close()
   app = open()
   assert.equal((await request('GET', runs + '/' + blocker.id, 200)).run.status, 'recovery_required')
+  assert.equal((await request('GET', runs + '/latest', 200)).run.id, blocker.id)
   await request('GET', runs + '/' + blocker.id + '/retry-draft', 404)
   const recoveryPath = runs + '/' + blocker.id + '/recovery'
   assert.equal((await request('GET', recoveryPath, 200)).head, 'head')
