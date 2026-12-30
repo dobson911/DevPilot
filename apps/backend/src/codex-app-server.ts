@@ -24,6 +24,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
   if (!isAbsolute(launcher)) throw new Error('Codex worker launcher must have an absolute path.')
   return {
     id: 'codex',
+    workModes: true,
     async run(request) {
       const session = request.session
       if (!session) throw new Error('Codex requires a persistent session.')
@@ -97,7 +98,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
           requestsSeen.add(id)
           if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
             const command = params?.command
-            const eligible = method === 'item/commandExecution/requestApproval' && request.onApproval && params &&
+            const eligible = !request.readOnly && method === 'item/commandExecution/requestApproval' && request.onApproval && params &&
               params.threadId === threadId && params.turnId === turnId && Boolean(turnId) &&
               typeof params.itemId === 'string' && params.cwd === workspace &&
               (params.kind == null || params.kind === 'command') && typeof command === 'string' &&
@@ -139,7 +140,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
         await call('initialize', { clientInfo: { name: 'devpilot', version: '2.0.0' } })
         send({ method: 'initialized' })
         request.signal.throwIfAborted()
-        const configuration = { cwd: workspace, approvalPolicy: request.onApproval ? 'on-request' : 'never', sandbox: 'workspace-write' }
+        const configuration = { cwd: workspace, approvalPolicy: !request.readOnly && request.onApproval ? 'on-request' : 'never', sandbox: request.readOnly ? 'read-only' : 'workspace-write' }
         const thread = session.threadId
           ? await call('thread/resume', { ...configuration, threadId: session.threadId, excludeTurns: true })
           : await call('thread/start', { ...configuration, ephemeral: false })

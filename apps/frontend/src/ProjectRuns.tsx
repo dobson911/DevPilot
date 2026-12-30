@@ -93,8 +93,12 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   dirty?: boolean; codeContext?: string; clearContext?(): void
 }) {
   const [run, setRun] = useState<Run | null>(null)
-  const [agents, setAgents] = useState<{ id: string }[]>([])
+  const [agents, setAgents] = useState<{ id: string; workModes?: boolean }[]>([])
   const [agentId, setAgentId] = useState('')
+  const [mode, setMode] = useState('ask')
+  const [confirmed, setConfirmed] = useState(false)
+  const hasModes = agents.some(agent => agent.id === agentId && agent.workModes)
+  const writes = mode !== 'ask' && mode !== 'plan'
   const [prompt, setPrompt] = useState('')
   const [session, setSession] = useState<ChatSession | null | undefined>(undefined)
   const [promptSession, setPromptSession] = useState<string>()
@@ -167,6 +171,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
       setError('Aufgabe und Code-Kontext dürfen zusammen maximal 16.000 Zeichen enthalten.')
       return
     }
+    if (kind === 'agent') setConfirmed(false)
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -178,7 +183,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
         signal: controller.signal,
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId, prompt: agentPrompt, enqueue: true, ...(conversation ? { conversationId: conversation } : {}) }),
+          body: JSON.stringify({ agentId, prompt: agentPrompt, enqueue: true, ...(hasModes ? { mode, confirmed } : {}), ...(conversation ? { conversationId: conversation } : {}) }),
         } : kind !== 'demo' && conversation ? {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ conversationId: conversation,
@@ -224,6 +229,22 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           <select id="agent-model" value={agentId} onChange={event => setAgentId(event.target.value)} required>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === 'codex' ? 'Codex' : agent.id === 'claude' ? 'Claude Code' : agent.id}</option>)}
           </select>
+          {hasModes && <>
+            <label htmlFor="agent-mode">Arbeitsmodus</label>
+            <select id="agent-mode" value={mode} onChange={event => {
+              setMode(event.target.value)
+              setConfirmed(false)
+            }}>
+              <option value="ask">Fragen (nur lesen)</option>
+              <option value="plan">Planen (nur lesen)</option>
+              <option value="develop">Entwickeln</option>
+              <option value="repair">Reparieren</option>
+              <option value="review">Review</option>
+            </select>
+            {writes && <label><input type="checkbox" checked={confirmed}
+              onChange={event => setConfirmed(event.target.checked)} /> Schreibzugriff für diesen Lauf erlauben</label>}
+            <p>Modell, Abo-Berechtigung und Restkontingent sind hier nicht verifiziert.</p>
+          </>}
           {codeContext && <details open>
             <summary>Code-Kontext für diesen Lauf</summary>
             <pre className="text-preview">{codeContext}</pre>
@@ -235,7 +256,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
               setPromptSession(conversation)
               setPrompt(event.target.value)
             }} disabled={Boolean(session?.archivedAt)} required />
-          <button type="submit" className="action" disabled={busy || session === undefined || Boolean(session?.archivedAt) || !draft.trim()}>Agent starten</button>
+          <button type="submit" className="action" disabled={busy || session === undefined || Boolean(session?.archivedAt) || !draft.trim() || (hasModes && writes && !confirmed)}>Agent starten</button>
         </form>
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
       {run?.status === 'running' && !run.checkName &&

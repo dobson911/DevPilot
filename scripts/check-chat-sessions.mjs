@@ -55,7 +55,11 @@ function open() {
   const app = Fastify()
   const acquire = createProjectLocks()
   registerProjectFiles(app, id => id === 'alpha', () => data, acquire)
-  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, acquire, async () => snapshot, async (id, name, signal, log) => {
+  const scopedAgent = {
+    id: 'modes', workModes: true,
+    async run({ readOnly, onReply }) { onReply(readOnly ? 'read-only' : 'workspace-write') },
+  }
+  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent, scopedAgent], undefined, acquire, async () => snapshot, async (id, name, signal, log) => {
     log(id + ' ' + name)
     if (name === 'lint') {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
@@ -265,6 +269,14 @@ try {
   await waitForStatus('completed')
   const approvedChat = await request('GET', sessions + '/legacy', 200)
   assert.equal(approvedChat.messages.at(-1).text, 'approved')
+  const work = { agentId: 'modes', conversationId: 'legacy', prompt: 'Check work mode' }
+  await request('POST', runs, 400, work)
+  await request('POST', runs, 400, { ...work, mode: 'develop' })
+  for (const [mode, expected] of [['plan', 'read-only'], ['develop', 'workspace-write']]) {
+    const started = await request('POST', runs, 201, { ...work, mode, ...(mode === 'develop' ? { confirmed: true } : {}) })
+    assert.equal((await waitForStatus('completed')).id, started.id)
+    assert.equal((await request('GET', sessions + '/legacy', 200)).messages.at(-1).text, expected)
+  }
 } finally {
   await app?.close()
   await rm(data, { recursive: true, force: true })

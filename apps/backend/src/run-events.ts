@@ -19,6 +19,8 @@ type Run = { id: string; projectId: string; status: string }
 type Listener = (event: RunEvent) => void
 
 const retainedEvents = 250
+type WorkMode = 'ask' | 'plan' | 'develop' | 'repair' | 'review'
+const readOnlyMode = (mode?: WorkMode) => mode === 'ask' || mode === 'plan'
 
 export function registerRunEvents(
   app: FastifyInstance, directory: string, projectExists: (id: string) => boolean, agents: AgentAdapter[] = [],
@@ -114,7 +116,12 @@ export function registerRunEvents(
       thread_id TEXT NOT NULL UNIQUE,
       PRIMARY KEY (conversation_id, workspace_id)
     ) STRICT;
-  `)])
+  `), db => db.exec(`CREATE TABLE IF NOT EXISTS run_work_modes (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+    mode TEXT NOT NULL CHECK (mode IN ('ask', 'plan', 'develop', 'repair', 'review'))
+  ) STRICT;`)])
+  const saveMode = db.prepare('INSERT INTO run_work_modes VALUES (?, ?)')
+  const loadMode = db.prepare('SELECT mode FROM run_work_modes WHERE run_id = ?')
   const readThread = db.prepare('SELECT thread_id AS id FROM codex_threads WHERE conversation_id = ? AND workspace_id = ?')
   const insertThread = db.prepare('INSERT INTO codex_threads VALUES (?, ?, ?)')
   const approvals = createRunApprovals()
@@ -466,9 +473,9 @@ export function registerRunEvents(
     },
   )
 
-  app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id })) }))
+  app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id, workModes: agent.workModes === true })) }))
 
-  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string; enqueue?: boolean } }
+  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string; enqueue?: boolean; mode?: WorkMode; confirmed?: boolean } }
   app.post<AgentStart>('/api/projects/:id/runs', {
     schema: {
       body: {
@@ -476,6 +483,7 @@ export function registerRunEvents(
         properties: {
           agentId: { type: 'string', maxLength: 40 }, prompt: { type: 'string', minLength: 1, maxLength: 16000 },
           conversationId: { type: 'string', maxLength: 36 }, enqueue: { type: 'boolean' },
+          mode: { enum: ['ask', 'plan', 'develop', 'repair', 'review'] }, confirmed: { type: 'boolean' },
         },
       },
     },
@@ -485,6 +493,11 @@ export function registerRunEvents(
     if (!request.body.enqueue && (activeAgent || nextQueued.get())) return reply.code(409).send({ message: 'Es läuft oder wartet bereits ein Agent.' })
     const agent = agents.find(candidate => candidate.id === request.body.agentId)
     if (!agent) return reply.code(503).send({ message: 'Dieser Agent ist noch nicht eingerichtet.' })
+    const { mode, confirmed } = request.body
+    if (agent.workModes && !mode) return reply.code(400).send({ message: 'Wähle einen Arbeitsmodus.' })
+    if (mode && (!agent.workModes || (!readOnlyMode(mode) && confirmed !== true))) {
+      return reply.code(400).send({ message: 'Der Arbeitsmodus ist nicht verfügbar oder wurde nicht bestätigt.' })
+    }
     const prompt = request.body.prompt.trim()
     if (!prompt) return reply.code(400).send({ message: 'Gib eine Aufgabe ein.' })
 
@@ -510,6 +523,7 @@ export function registerRunEvents(
       insertLink.run(run.id, conversationId)
       if (workspaceId) storeWorkspace.run(run.id, workspaceId)
       recordInput.run(run.id, agent.id, prompt)
+      if (mode) saveMode.run(run.id, mode)
       if (!release) insertQueued.run(run.id, agent.id, prompt)
       db.exec('COMMIT')
     } catch (error) {
@@ -525,14 +539,16 @@ export function registerRunEvents(
   function launch(run: Run, agent: AgentAdapter, prompt: string, conversationId: string,
     workspaceId: string | undefined, release: () => void) {
     const id = run.projectId
+    const mode = (loadMode.get(run.id) as { mode: WorkMode } | undefined)?.mode
     const history = recentMessages.all(conversationId).reverse()
     const agentPrompt = history.length
       ? 'Bisheriger Gesprächsverlauf zur Einordnung (JSON):\n' + JSON.stringify(history)
         + '\n\nAktuelle Aufgabe:\n' + prompt
       : prompt
     const rules = projectRules?.(id)
-    const instructions = rules && (rules.guidance || rules.acceptance || rules.writableDirectories)
-      ? 'Projektvorgaben (JSON):\n' + JSON.stringify(rules) + '\n\n' : ''
+    const modeInstruction = mode ? `Work mode: ${mode}.\n\n` : ''
+    const instructions = modeInstruction + (rules && (rules.guidance || rules.acceptance || rules.writableDirectories)
+      ? 'Projektvorgaben (JSON):\n' + JSON.stringify(rules) + '\n\n' : '')
     try {
       db.exec('BEGIN IMMEDIATE')
       touchChat.run(new Date().toISOString(), conversationId)
@@ -565,6 +581,7 @@ export function registerRunEvents(
         controller.signal.throwIfAborted()
         await agent.run({
           projectId: workspaceId ?? id, prompt: instructions + agentPrompt, signal: controller.signal,
+          readOnly: readOnlyMode(mode),
           writableDirectories: rules?.writableDirectories,
           session: {
             threadId: (readThread.get(conversationId, workspaceId ?? id) as { id: string } | undefined)?.id,
@@ -617,7 +634,7 @@ export function registerRunEvents(
     if (!queued) return
     try {
       const agent = agents.find(candidate => candidate.id === queued.agentId)
-      if (!agent || !projectExists(queued.projectId)) {
+      if (!agent || !projectExists(queued.projectId) || (agent.workModes && !loadMode.get(queued.id))) {
         publish(queued, 'status', 'failed')
         removeQueued.run(queued.id)
         return
