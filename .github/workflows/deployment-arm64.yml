@@ -7,6 +7,7 @@ on:
       - '.dockerignore'
       - '.github/workflows/deployment-arm64.yml'
       - 'infrastructure/docker/**'
+      - 'infrastructure/raspberry-pi/data-backup.sh'
       - 'apps/**'
       - 'package-lock.json'
   workflow_dispatch:
@@ -58,17 +59,39 @@ jobs:
           curl -fsS --retry 12 --retry-all-errors --retry-delay 2 "$address/api/session" >/dev/null
           cookie=$(login)
           curl -fsS -H "Cookie: $cookie" "$address/api/projects" | grep -q 'ARM64 Smoke Test'
-      - name: Restore into a separate data directory
+      - name: Install age for encrypted restore test
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends age
+      - name: Restore encrypted data into a separate data directory
         run: |
           set -eu
           compose=infrastructure/docker/compose.yml
+          cookie=$(curl -fsS -D - -o /dev/null -H 'Origin: https://devpilot.example.test' -H 'Content-Type: application/json' \
+            -d '{"password":"temporary-arm64-smoke-test"}' http://127.0.0.1:7180/api/session/login \
+            | sed -n 's/^Set-Cookie: \([^;]*\).*/\1/Ip')
+          project_id=$(curl -fsS -H "Cookie: $cookie" http://127.0.0.1:7180/api/projects | jq -r '.[0].id')
+          curl -fsS -H "Cookie: $cookie" -H 'Origin: https://devpilot.example.test' -H 'Content-Type: application/json' \
+            -d '{"title":"Encrypted restore session"}' "http://127.0.0.1:7180/api/projects/$project_id/conversations" >/dev/null
           project_file=$(find "$DEVPILOT_DATA_DIR/projects" -mindepth 1 -maxdepth 1 -type d | head -n 1)/backup-marker.txt
           printf '%s' 'restored project file' > "$project_file"
           docker compose -f "$compose" down
           umask 077
-          tar -czf "$RUNNER_TEMP/devpilot-backup.tar.gz" -C "$DEVPILOT_DATA_DIR" .
-          restored=$(mktemp -d "$RUNNER_TEMP/devpilot-restore.XXXXXX")
-          tar -xzf "$RUNNER_TEMP/devpilot-backup.tar.gz" -C "$restored"
+          backup=infrastructure/raspberry-pi/data-backup.sh
+          age-keygen -o "$RUNNER_TEMP/devpilot-age.key"
+          age-keygen -y "$RUNNER_TEMP/devpilot-age.key" > "$RUNNER_TEMP/devpilot-age.recipient"
+          age-keygen -o "$RUNNER_TEMP/devpilot-wrong.key"
+          archive="$RUNNER_TEMP/devpilot-backup.tar.gz.age"
+          bash "$backup" backup "$DEVPILOT_DATA_DIR" "$archive" "$RUNNER_TEMP/devpilot-age.recipient"
+          bash "$backup" verify "$archive" "$RUNNER_TEMP/devpilot-age.key"
+          if bash "$backup" verify "$archive" "$RUNNER_TEMP/devpilot-wrong.key"; then
+            exit 1
+          fi
+          cp -- "$archive" "$RUNNER_TEMP/devpilot-truncated.age"
+          truncate -s -15 "$RUNNER_TEMP/devpilot-truncated.age"
+          if bash "$backup" verify "$RUNNER_TEMP/devpilot-truncated.age" "$RUNNER_TEMP/devpilot-age.key"; then
+            exit 1
+          fi
+          restored="$RUNNER_TEMP/devpilot-restored"
+          bash "$backup" restore "$archive" "$restored" "$RUNNER_TEMP/devpilot-age.key"
           export DEVPILOT_DATA_DIR="$restored"
           docker compose -f "$compose" up --wait
           cookie=$(curl -fsS -D - -o /dev/null -H 'Origin: https://devpilot.example.test' -H 'Content-Type: application/json' \
@@ -76,5 +99,7 @@ jobs:
             | sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/Ip')
           curl -fsS -H "Cookie: $cookie" http://127.0.0.1:7180/api/projects | grep -q 'ARM64 Smoke Test'
           grep -q 'restored project file' "$restored"/projects/*/backup-marker.txt
+          curl -fsS -H "Cookie: $cookie" "http://127.0.0.1:7180/api/projects/$project_id/conversations" \
+            | grep -q 'Encrypted restore session'
       - if: always()
         run: docker compose -f infrastructure/docker/compose.yml down

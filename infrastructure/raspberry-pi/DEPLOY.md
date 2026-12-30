@@ -330,3 +330,28 @@ bash infrastructure/raspberry-pi/preflight.sh \
 ```
 
 Zum tatsächlichen Stoppen dieselben Compose-Overlays wie beim Start verwenden. Tailscale Serve ausschließlich für die zum Stack gehörende Route abschalten. Daten, Schlüssel und Sicherungen bleiben erhalten.
+
+### Verschlüsselte Sicherung und isolierter Restore
+
+**Pi:** `age`, GNU tar und Python 3 werden benötigt. Die private age-Identität auf einem getrennten Medium aufbewahren. Auf dem Pi genügt die Datei mit dem öffentlichen Empfänger. Das DevPilot-Vault-Verzeichnis und den zugehörigen Vault-Schlüssel getrennt von den Projektdaten verwahren.
+
+```bash
+age-keygen -o /pfad/zum/getrennten/medium/devpilot-backup.key
+age-keygen -y /pfad/zum/getrennten/medium/devpilot-backup.key > /pfad/zum/devpilot-backup.recipient
+```
+
+**Pi, während eines Wartungsfensters:** Aufträge drainieren und den betroffenen Stack mit seiner Compose-Konfiguration stoppen. Die Sicherung liest den gesamten Datenbaum inklusive SQLite und nicht committeter Projektdateien. Ein laufender Stack ist kein konsistenter Sicherungspunkt. Liegt der Credential-Vault extern, separat mit demselben Verfahren sichern.
+
+```bash
+bash infrastructure/raspberry-pi/data-backup.sh backup \
+  "$DEVPILOT_DATA_DIR" /pfad/zum/backup/devpilot.tar.gz.age /pfad/zum/devpilot-backup.recipient
+
+bash infrastructure/raspberry-pi/data-backup.sh verify \
+  /pfad/zum/backup/devpilot.tar.gz.age /pfad/zum/getrennten/medium/devpilot-backup.key
+
+time bash infrastructure/raspberry-pi/data-backup.sh restore \
+  /pfad/zum/backup/devpilot.tar.gz.age /pfad/zum/neuen/devpilot-restore \
+  /pfad/zum/getrennten/medium/devpilot-backup.key
+```
+
+Restore nur mit einem vertrauenswürdigen Archiv in ein neues Ziel ausführen. Bei Rootless Docker danach die gemappte Projekt-UID und den Schreibzugriff auf Testdateien prüfen. Den Restore als separaten Stack starten und Projektliste, Session und eine vorher nicht committete Datei vergleichen. Für RPO den Zeitpunkt der letzten verifizierten Sicherung erfassen. Für RTO von Beginn des Restores bis zur erfolgreichen Anmeldung und Projektprüfung messen. Automatische Aufbewahrung und Zeitplanung sind noch nicht eingerichtet.
