@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
+import { inspectConnections } from './connection-diagnostics.js'
 import { registerAccess } from './access.js'
 import { registerApiContract } from './api-contract.js'
 import { openCredentialVault, providers } from './credential-vault.js'
@@ -298,6 +299,22 @@ app.addHook('onClose', async () => projects.close())
 
 const githubTokenFile = process.env.DEVPILOT_GITHUB_TOKEN_FILE
 if (githubTokenFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Private GitHub-Zugänge benötigen HTTPS.')
+let runningDiagnostics: ReturnType<typeof inspectConnections> | undefined
+app.get('/api/diagnostics/connections', async (_request, reply) => {
+  let planExpiresAt: number | undefined
+  try {
+    const plan = vault?.get('chatgpt-plan')
+    if (plan) planExpiresAt = (JSON.parse(plan) as { expiresAt?: number }).expiresAt
+  } catch { /* Report the connection as unavailable. */ }
+  runningDiagnostics ??= inspectConnections({
+    directory: dataDirectory, origin: process.env.DEVPILOT_PUBLIC_ORIGIN,
+    workerConfigured: agents.some(agent => agent.id === 'codex'),
+    planEnabled: process.env.DEVPILOT_CHATGPT_PLAN === '1', planExpiresAt,
+    githubRepo: process.env.DEVPILOT_GITHUB_REPOSITORIES?.split(',')[0]?.trim(),
+    githubToken: githubTokenFile ? readFileSync(githubTokenFile, 'utf8').trim() : undefined,
+  }).finally(() => { runningDiagnostics = undefined })
+  return reply.header('Cache-Control', 'no-store').send(await runningDiagnostics)
+})
 registerGitHub(app, {
   directory: projects.directory,
   issueStateDirectory: dataDirectory,

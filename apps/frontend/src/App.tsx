@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import SystemStatus from './SystemStatus'
 import ProjectNotifications from './ProjectNotifications'
+import ConnectionDiagnostics from './ConnectionDiagnostics'
 import ProviderSettings from './ProviderSettings'
 import Projects from './Projects'
 import RecentRuns from './RecentRuns'
@@ -79,7 +80,7 @@ function App() {
         {page.path === '#/' && <Dashboard />}
         {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} tab={page.tab} />}
         {page.path === '#/sessions' && <Sessions />}
-        {page.path === '#/einstellungen' && <><ProviderSettings /><ProjectNotifications /></>}
+        {page.path === '#/einstellungen' && <><ConnectionDiagnostics /><ProviderSettings /><ProjectNotifications /></>}
       </main>
     </div>
   )
