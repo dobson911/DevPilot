@@ -181,6 +181,9 @@ try {
   try {
     fixture.prepare('INSERT INTO runs VALUES (?, ?, ?, ?)').run('dashboard-fixture', id, 'completed', new Date().toISOString())
     fixture.prepare('INSERT INTO conversation_runs VALUES (?, ?)').run('dashboard-fixture', dashboardSession)
+    const event = fixture.prepare('INSERT INTO run_events (run_id, sequence, type, message, timestamp) VALUES (?, ?, ?, ?, ?)')
+    event.run('dashboard-fixture', 1, 'status', 'running', new Date().toISOString())
+    event.run('dashboard-fixture', 2, 'status', 'completed', new Date().toISOString())
     fixture.prepare('UPDATE conversations SET archived_at = ? WHERE id = ?').run(new Date().toISOString(), dashboardSession)
   } finally {
     fixture.close()
@@ -190,10 +193,18 @@ try {
   await sessionSelect.locator('option', { hasText: 'Fehlersuche' }).waitFor({ state: 'attached' })
   assert.equal(await sessionSelect.inputValue(), troubleshooting)
   await navigation.getByRole('link', { name: 'Start', exact: true }).tap()
+  let reviewSockets = 0
+  const observeReview = socket => { if (socket.url().includes('/dashboard-fixture/events')) reviewSockets++ }
+  page.on('websocket', observeReview)
   await page.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
   await runs.getByRole('button', { name: 'Wiederherstellen' }).waitFor()
   assert.match(page.url(), /\/laeufe\/dashboard-fixture/)
   assert.equal(await sessionSelect.inputValue(), dashboardSession)
+  await runs.getByText('Live verbunden', { exact: false }).waitFor()
+  await page.waitForTimeout(500)
+  // The development server's StrictMode may open the initial socket twice.
+  assert.ok(reviewSockets >= 1 && reviewSockets <= 2, 'Unexpected run replay reconnect loop')
+  page.off('websocket', observeReview)
 
   await page.setViewportSize({ width: 390, height: 800 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)

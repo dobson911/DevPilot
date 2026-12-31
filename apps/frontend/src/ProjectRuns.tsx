@@ -16,6 +16,8 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [connection, setConnection] = useState('Verbindung wird aufgebaut …')
   const cursor = useRef(0)
+  const currentStatus = useRef(run.status)
+  useEffect(() => { currentStatus.current = run.status }, [run.status])
   const [cancel, setCancel] = useState('')
 
   useEffect(() => {
@@ -40,7 +42,13 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
         if (event.sequence <= cursor.current) return
         cursor.current = event.sequence
         setEvents(previous => [...previous.slice(-249), event])
-        if (event.type === 'status') onStatus(run.id, event.message)
+        if (event.type === 'status' && event.message !== currentStatus.current) {
+          const isActive = currentStatus.current === 'queued' || currentStatus.current === 'running'
+          // Replayed events must not move an already finished run back to an active state.
+          if (!isActive && (event.message === 'queued' || event.message === 'running')) return
+          currentStatus.current = event.message
+          onStatus(run.id, event.message)
+        }
       }
       socket.onclose = () => {
         if (stopped) return
@@ -58,7 +66,7 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
     }
   }, [projectId, run.id, onStatus])
 
-  const status = events.findLast(event => event.type === 'status')?.message ?? run.status
+  const status = run.status
   async function cancelRun() {
     setCancel('Abbruch angefordert …')
     try {
@@ -120,7 +128,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   const refreshChat = useCallback(() => setChatRevision(previous => previous + 1), [])
   const updateRun = useCallback((runId: string, status: string) => {
     setRun(previous => previous?.id === runId ? { ...previous, status } : previous)
-    if (status !== 'queued') refreshChat()
+    if (status !== 'queued' && status !== 'running') refreshChat()
   }, [refreshChat])
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
@@ -281,13 +289,13 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
         <section aria-label="Projektlauf">
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
-          <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onStatus={updateRun} />
-          {run.status === 'recovery_required' && <RunRecovery key={run.id} projectId={projectId} runId={run.id}
+          <RunOutput key={'output:' + run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onStatus={updateRun} />
+          {run.status === 'recovery_required' && <RunRecovery key={'recovery:' + run.id} projectId={projectId} runId={run.id}
             onResolved={() => updateRun(run.id, 'interrupted')} />}
           {run.status === 'interrupted' && run.conversationId && <button className="action" type="button"
             onClick={() => void readRetryDraft(run.id)}>Unterbrochenen Auftrag als Entwurf laden</button>}
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
-          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && run.status !== 'recovery_required' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
+          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && run.status !== 'recovery_required' && <RunReview key={'review:' + run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
             dirty={dirty} visible={visible} verify={!busy && conversation === run.conversationId && !run.checkName ? () => { void start('test') } : undefined} />}
         </section>
       )}
