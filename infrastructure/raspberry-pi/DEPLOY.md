@@ -298,7 +298,31 @@ bash infrastructure/raspberry-pi/preflight.sh \
   "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_DATA_DIR" "$DEVPILOT_PUBLIC_ORIGIN" update
 ```
 
-Der Preflight vergleicht den sauberen Git-Checkout und prüft ARM64, Rootless Docker, Tailscale, freien Speicher und Inodes. Ein gebautes OCI-Artefakt separat gegen seinen freigegebenen Image-Digest prüfen. Die Git-SHA bestätigt den Quellstand.
+Der Preflight vergleicht den sauberen Git-Checkout und prüft ARM64, Rootless Docker, Tailscale, freien Speicher und Inodes. Ein gebautes OCI-Artefakt separat gegen seinen freigegebenen Image-Digest prüfen. Die Git-SHA bestätigt den Quellstand. Für eine Freigabe mit Offline-Images zusätzlich das Archiv und seine Image-IDs erfassen. Die beiden folgenden Beispiel-Image-Tags beim Build vergeben und für den Zielstack in einem eigenen Compose-Override eintragen. Dazu gehören auch die tatsächlich aktivierten Gateway- und Projekt-Runtime-Images.
+
+**Pi, auf dem ARM64-Buildhost im sauberen Release-Checkout ausführen.**
+
+```bash
+bash infrastructure/raspberry-pi/release-artifact.sh create \
+  "$HOME/devpilot-2.0-artifact" "$DEVPILOT_RELEASE_COMMIT" \
+  devpilot-release-backend:2.0.0 devpilot-release-frontend:2.0.0
+```
+
+Den ausgegebenen Manifest-SHA256 zusammen mit dem vollständigen Git-Commit in den Freigabenotizen festhalten. Den erwarteten Hash auf dem Zielgerät aus diesen Notizen übernehmen.
+
+**Pi, vor der Aktivierung auf dem Zielgerät ausführen.**
+
+```bash
+bash infrastructure/raspberry-pi/release-artifact.sh verify \
+  "$HOME/devpilot-2.0-artifact" "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_RELEASE_MANIFEST_SHA256"
+
+docker image load -i "$HOME/devpilot-2.0-artifact/images.tar.gz"
+
+bash infrastructure/raspberry-pi/release-artifact.sh installed \
+  "$HOME/devpilot-2.0-artifact" "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_RELEASE_MANIFEST_SHA256"
+```
+
+Für den Start das Rendern mit `docker compose config --images` prüfen. Die protokollierten Image-Tags verwenden und beim Start `--no-build --pull never` setzen. Die bisherige Compose-Dateiliste und ihre Image-Tags vor dem Wechsel für den Rollback sichern.
 
 1. **Pi:** Aktuellen Commit, Compose-Projektnamen, verwendete Overlays und Image-IDs mit `docker compose images` festhalten. Den neuen Stand in einem separaten Checkout vorbereiten und bauen. Bei einem Wiederholungsversuch den bereits geprüften Checkout und dieselben Overlays verwenden.
 2. **DevPilot:** Neue Aufträge während der Wartung vermeiden. Aktive und wartende Läufe im Dashboard prüfen. Beendigung verifizieren, bevor der Stack gestoppt wird.
@@ -354,4 +378,4 @@ time bash infrastructure/raspberry-pi/data-backup.sh restore \
   /pfad/zum/getrennten/medium/devpilot-backup.key
 ```
 
-Restore nur mit einem vertrauenswürdigen Archiv in ein neues Ziel ausführen. Bei Rootless Docker danach die gemappte Projekt-UID und den Schreibzugriff auf Testdateien prüfen. Den Restore als separaten Stack starten und Projektliste, Session und eine vorher nicht committete Datei vergleichen. Für RPO den Zeitpunkt der letzten verifizierten Sicherung erfassen. Für RTO von Beginn des Restores bis zur erfolgreichen Anmeldung und Projektprüfung messen. Automatische Aufbewahrung und Zeitplanung sind noch nicht eingerichtet.
+Restore nur mit einem vertrauenswürdigen Archiv in ein neues Ziel ausführen. Bei Rootless Docker danach die gemappte Projekt-UID und den Schreibzugriff auf Testdateien prüfen. Den Restore als separaten Stack starten und Projektliste, Session und eine vorher nicht committete Datei vergleichen. Für RPO den Zeitpunkt der letzten verifizierten Sicherung erfassen. Für RTO von Beginn des Restores bis zur erfolgreichen Anmeldung und Projektprüfung messen. Backups werden in 2.0 manuell vor Updates und nach wichtigen Änderungen erstellt. Als Aufbewahrungsregel die letzten drei verifizierten Sicherungen behalten und die Sicherung vor einem Update bis zur Entscheidung über den Rollback zusätzlich aufbewahren. Alte Archive erst nach einer erfolgreichen Prüfung der verbleibenden Archive manuell entfernen. DevPilot richtet keinen automatischen Zeitplan ein und löscht keine vorhandenen Sicherungen.
