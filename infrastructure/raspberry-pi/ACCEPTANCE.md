@@ -84,4 +84,6 @@ Gepruefter Stand fuer Vorschau, Touch-Bestaetigung und Wiederaufnahme der Laufan
 | Abgeschlossenen Lauf erneut oeffnen | Bestanden. Eine WebSocket-Verbindung und eine erfolgreiche GitHub-Statusabfrage beobachtet. |
 | Worker-Ausfall und Pi-Neustart | Bestanden im Vergleichsstack. Ein gezielt beendeter Worker fuehrte zum Fehlerstatus ohne automatische Wiederholung. Nach dem Host-Neustart wurde ein echter Abo-Lauf abgeschlossen. |
 
-Die Freigabe steht aus. Die auf dem Pi getestete Worker-Installation braucht eine reproduzierbare Einrichtung aus dem Repository und eine anschliessende Freigabepruefung.
+Die native Worker-Installation aus dem Repository wurde als separate Instanz auf dem Pi geprueft. Der Vorabcheck, die aktivierten Systemd-Dienste, ein echter Abo-Schreibauftrag in einem eigenen Worktree und die Fortsetzung desselben Threads in einem neuen Worker sind bestanden. Die Datei wurde ueber die DevPilot-API verifiziert. Der Zugriff auf den Launcher-Socket von der Workspace-UID wurde abgewiesen. Der schon laufende Vergleichsstack behielt seine Worker-Anbindung. Der fruehere Neustarttest bezog sich auf die manuell installierten Dienste mit demselben Dienstaufbau. Die neue Installer-Instanz wurde nicht separat neu gebootet.
+
+Die Freigabe des Entwurfs-PR steht aus.
