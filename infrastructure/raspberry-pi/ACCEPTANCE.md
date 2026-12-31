@@ -71,3 +71,17 @@ Den exakten Kandidaten-Commit, die CI-Laufnummern, den Pi-Stack, Android-/Chrome
 - Bei PWA-Tests abmelden, App neu öffnen und prüfen, dass private Inhalte und Vorschauen offline nicht erscheinen. Einen ungespeicherten Entwurf behalten, während der Service Worker ein Update anbietet.
 - Reboot, Restore und Rollback im separaten Teststack durchführen. Nach dem Restore Session-Metadaten und nicht committete Dateiänderungen erneut prüfen.
 - Nutzerwertung und Freigabe durch den Eigentümer separat festhalten. Die funktionale Baseline aus #32 dient als Referenz.
+
+### Ergebnis auf dem Vergleichsstack am 31.12.2026
+
+Gepruefter Stand fuer Vorschau, Touch-Bestaetigung und Wiederaufnahme der Laufansicht ist `8fa76c7`.
+
+| Pruefung | Ergebnis |
+| --- | --- |
+| Installierte PWA auf dem Motorola beenden und wieder oeffnen | Bestanden, vom Betreiber bestaetigt. |
+| Update bei offenem Dateientwurf | Bestanden, vom Betreiber bestaetigt. Das Aktivieren blieb bis zum Speichern gesperrt. Die gespeicherte Datei war nach dem Update verfuegbar. Das Update wurde als Service-Worker-Test im Vergleichsstack angeboten. |
+| GitHub-Issue per Touch und ChatGPT-Abo ausfuehren | Im PC-Browser in mobiler Ansicht fuer ein bestehendes und ein frisch importiertes Testprojekt bestanden. Live-Ereignisse, Datei im isolierten Worktree, Diff, Checkpoint und idempotente Bestaetigung geprueft. |
+| Abgeschlossenen Lauf erneut oeffnen | Bestanden. Eine WebSocket-Verbindung und eine erfolgreiche GitHub-Statusabfrage beobachtet. |
+| Worker-Ausfall und Pi-Neustart | Bestanden im Vergleichsstack. Ein gezielt beendeter Worker fuehrte zum Fehlerstatus ohne automatische Wiederholung. Nach dem Host-Neustart wurde ein echter Abo-Lauf abgeschlossen. |
+
+Die Freigabe steht aus. Die auf dem Pi getestete Worker-Installation braucht eine reproduzierbare Einrichtung aus dem Repository und eine anschliessende Freigabepruefung.
