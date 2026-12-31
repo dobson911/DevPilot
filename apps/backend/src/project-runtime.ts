@@ -7,7 +7,7 @@ import type { Readable } from 'node:stream'
 import { projectIdPattern } from './projects.js'
 
 const docker = promisify(execFile)
-type RuntimeProfile = { kind: 'offline' } | { kind: 'codex' | 'claude'; network: string }
+type RuntimeProfile = { kind: 'offline'; readOnly?: boolean } | { kind: 'codex' | 'claude'; network: string }
 const controlTimeout = 15000
 
 export async function assertRootlessDocker() {
@@ -88,6 +88,8 @@ export function createProjectRuntime(
         const base = await realpath(projectsDirectory)
         const owner = resolveWorkspace(projectId)
         const manage = options.manageWorktreeId
+        const readOnly = profile.kind === 'offline' && profile.readOnly === true
+        if (readOnly && (manage || options.writableDirectories)) throw new Error('Nur-Lese-Laufzeit erlaubt keine Schreibmounts.')
         if (manage && (!projectIdPattern.test(manage) || owner || profile.kind !== 'offline')) {
           throw new Error('Ungültiger Worktree-Auftrag.')
         }
@@ -106,7 +108,7 @@ export function createProjectRuntime(
         if (owner) {
           const gitDirectory = join(base, owner.projectId, '.git')
           await verifyDirectory(gitDirectory)
-          extraMounts.push('--mount', `type=bind,"source=${gitDirectory.replaceAll('"', '""')}",target=/repository/.git,bind-recursive=disabled${profile.kind !== 'offline' || options.writableDirectories ? ',readonly' : ''}`)
+          extraMounts.push('--mount', `type=bind,"source=${gitDirectory.replaceAll('"', '""')}",target=/repository/.git,bind-recursive=disabled${profile.kind !== 'offline' || readOnly || options.writableDirectories ? ',readonly' : ''}`)
         }
         if (manage && worktreeSlot) {
           extraMounts.push('--mount', `type=bind,"source=${worktreeSlot.replaceAll('"', '""')}",target=/worktrees/${manage},bind-recursive=disabled`)
@@ -145,7 +147,7 @@ export function createProjectRuntime(
           '--log-driver=none', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,mode=1777',
           '--tmpfs', `/pkg-cache:rw,nosuid,nodev,noexec,size=48m,mode=0700,uid=${identity.uid},gid=${identity.gid}`,
           '--env', 'HOME=/tmp', ...cacheEnvironment, ...gatewayEnvironment, ...(owner ? ['--env', 'DEVPILOT_LINKED_WORKTREE=1'] : []), '--workdir', workdir,
-          '--mount', `type=bind,${source},target=${workdir}${directories ? ',readonly,bind-recursive=disabled' : ''}`, ...extraMounts, ...writable,
+          '--mount', `type=bind,${source},target=${workdir}${readOnly || directories ? ',readonly,bind-recursive=disabled' : ''}`, ...extraMounts, ...writable,
           ...(input === undefined ? [] : ['--interactive']), '--entrypoint', '/usr/bin/timeout', image, '--kill-after=2s', `${timeoutSeconds}s`, ...command,
         ], { timeout: controlTimeout, windowsHide: true })
         created = true

@@ -122,6 +122,7 @@ const workspaceBase = (id: string) => {
 }
 const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 const issueRevisionRuntime = terminalRuntime ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
+const githubStatusRuntime = terminalRuntime ? createProjectRuntime(projects.directory, projectIdentity, { kind: 'offline', readOnly: true }, projects.workspace, projects.toolchain) : undefined
 const worktrees = terminalRuntime ? {
   get(id: string, sessionId: string) {
     const workspace = projects.sessionWorkspace(id, sessionId)
@@ -337,8 +338,9 @@ registerGitHub(app, {
   owner: agentNetwork ? projectIdentity : undefined,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   repository: projects.github, importProject: projects.importGitHub, acquireProject, workspace: projects.workspace,
-  branch: terminalRuntime ? async (id, commit) => {
-    const result = await executeProjectGit(terminalRuntime, id, commit ? { operation: 'export-branch', commit } : { operation: 'branch' })
+  branch: terminalRuntime && githubStatusRuntime ? async (id, commit) => {
+    const result = await executeProjectGit(commit ? terminalRuntime : githubStatusRuntime, id,
+      commit ? { operation: 'export-branch', commit } : { operation: 'branch' })
     if (!result.result) throw new Error('Git-Branch konnte nicht gelesen werden.')
     return result.result as { branch: string; commit: string; bundle?: string }
   } : undefined,
