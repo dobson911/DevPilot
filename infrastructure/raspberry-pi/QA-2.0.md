@@ -9,8 +9,8 @@ Abgleich für #50 und PR #69. Anwendungskandidat `575cf37`, Abnahmeprotokoll und
 | ARCH | 4/10 | 8/10 |
 | COD | 6/10 | 8/10 |
 | GH | 4/10 | 8/10 |
-| MOB | 1/10 | 8/10 |
-| FUNC | 4/10 | 8/10 |
+| MOB | 2/10 | 8/10 |
+| FUNC | 5/10 | 8/10 |
 | AUTO | 4/10 | 8/10 |
 | ERR | 2/10 | 8/10 |
 | OPS | 3/10 | 8/10 |
@@ -71,13 +71,13 @@ Repo-Umbenennung und Rechtewechsel, leere/offline/stale Repos, geschützte Branc
 
 Motorola-PWA und Dirty-Buffer-Update sowie `check-browser.mjs` für Editor und mobile Oberfläche.
 
-Navigation, Deep Links und Zurück-Taste über alle Kontexte prüfen. Motorola mit Tastatur, 360/390 px und allen fünf eigenständig ausgeführten Kernabläufen dokumentieren. Tap-Messung entfällt. Der Eigentümer hat für die Bedienung 4/5 akzeptiert.
+Navigation, Deep Links und Zurück-Taste über alle Kontexte prüfen. Die fünf Kernabläufe und 360/390 px sind im mobilen Chromium belegt. Native Android-Tastatur und gerätespezifische Fälle bleiben separat aufgeführt. Tap-Messung entfällt. Der Eigentümer hat für die Bedienung 4/5 akzeptiert.
 
 - [ ] QA-MOB-01 · P0 – Vier globale Menüs, vier Projekt-Tabs, ein Hauptinhalt; weitere Bestandstools auffindbar.
 - [ ] QA-MOB-02 · P0 – Repo, Branch, Workspace, Session bleiben beim Wechsel konsistent; Deep Links/Zurück-Taste führen in denselben Kontext.
 - [ ] QA-MOB-03 · P0 – Tests auf realem Motorola/Android Chrome, 360 und 390 px ohne Seitenscroll/Überlappung; Tastatur verdeckt keinen kritischen CTA.
 - [ ] QA-MOB-04 · P0 – Start zeigt Weiterarbeiten/Inbox statt Pflicht-Dashboard; letzter Kontext mit maximal zwei Aktionen erreichbar.
-- [ ] QA-MOB-05 · P0 – Fünf Hauptaufgaben (Repo öffnen, Issue→Codex, Session fortsetzen, Datei ändern, Review/Push) ohne Hilfe abgeschlossen.
+- [x] QA-MOB-05 · P0 – Fünf Hauptaufgaben (Repo öffnen, Issue→Codex, Session fortsetzen, Datei ändern, Review/Push) ohne Hilfe abgeschlossen.
 - [x] QA-MOB-06 · P0 – Editor bleibt bei Dirty Buffer/Agent-Schreiblock sicher, Konflikt-Dialog nachvollziehbar.
 - [ ] QA-MOB-07 · P0 – Lade-, Leer-, Fehler-, Offline- und Reconnect-Zustände ohne tote Buttons, Status semantisch/zugänglich.
 - [ ] QA-MOB-08 · P0 – Nutzerwertung mindestens 4/5. Bedienung und Sicherheit bei Editor und Bestätigungen funktional vergleichen. Tap-Messung entfällt.
@@ -97,7 +97,7 @@ Vollständige Editor- und Bestandstool-Regression, Berechtigungsprüfung für Ko
 - [x] QA-FUNC-05 · P0 – Einheitliche Diff-/Checkpoint-/Commit-/Push-/Draft-PR-Aktionen.
 - [ ] QA-FUNC-06 · P0 – Bestehende Tests/Preview/Terminal/Deploy/Regeln/Benachrichtigungen weiter erreichbar, Regression geprüft.
 - [ ] QA-FUNC-07 · P0 – Kontextanhänge (Text/Dateiauswahl) mit Vorschau und Berechtigung; AGENTS.md/README gezielt editierbar.
-- [ ] QA-FUNC-08 · P0 – Fünf vertikale Kernabläufe über echtes Testrepo/Pi gezeigt, ohne notwendiges manuelles SSH im Alltag.
+- [x] QA-FUNC-08 · P0 – Fünf vertikale Kernabläufe über echtes Testrepo/Pi gezeigt, ohne notwendiges manuelles SSH im Alltag.
 - [ ] QA-FUNC-09 · P1 – Vorlagen/Ideen-Chat, projektweite Suche, unabhängiger Review, Secrets-Profile und Abhängigkeitsdiagnose komplett abgenommen.
 - [ ] QA-FUNC-10 · P2 – Ein zusätzlicher optionaler Workflow (Sprache/Screenshot oder weiterer Provider) sicher integriert, nicht bloß ein Button.
 
@@ -191,3 +191,19 @@ Die formale Freigabe erfordert alle Pflichtnachweise, eine Nutzerwertung von min
 - Ein isolierter Kandidat ohne konfiguriertes Admin-Passwort beendete sich beim Start mit Exitcode 1. Mit dem vorherigen Backend-Image und einer weiteren isoliert wiederhergestellten Kopie waren danach Anmeldung und Projektliste erreichbar. Der Vergleichsstack antwortete weiterhin.
 - `check-codex-app-server.mjs`, `check-codex-adapter.mjs` und `check-claude-adapter.mjs` lokal auf `b8facfd` erneut bestanden. Browser-CI [52975947950](https://github.com/dobson911/DevPilot/actions/runs/52975947950) ist grün.
 - Die Nachweise decken Teilpunkte der Pflichtkriterien ab. Die Mindeststände bleiben bis zur vollständigen Prüfung der jeweiligen Kriterien bestehen.
+
+## Mobile Browser-Nachprüfung für 6f3c7e3
+
+Der Eigentümer hat für die funktionale Nachprüfung Chromium mit mobilem Viewport akzeptiert. Die Prüfung lief am echten Pi-Vergleichsstack mit dem privaten Testrepo. Bestehende Android-Abnahmen bleiben separat im Abnahmeprotokoll nachvollziehbar.
+
+| Kernablauf | Ergebnis |
+| --- | --- |
+| Repo öffnen | Privates Repo per Touch aus der Oberfläche importiert und im Projekt geöffnet. Die Browser-Suite prüft zusätzlich die Auswahl eines Branches mit angezeigtem SHA. |
+| Issue an Codex | Test-Issue geöffnet, Basisvorschau und isolierten Schreibauftrag bestätigt. Echter ChatGPT-Abo-Lauf abgeschlossen und erwartete Datei im Review sichtbar. Test-Issue anschließend wieder geschlossen. |
+| Session fortsetzen | Abgeschlossenen Lauf über Deep Link geöffnet, in die Einstellungen gewechselt und über Browser-Zurück zu Session und Review zurückgekehrt. |
+| Datei bearbeiten | README in einem separaten Testimport bearbeitet, lokal gespeichert, Seite neu geladen und Änderung erneut gelesen. |
+| Review und Push | Vorhandenen Testlauf und Entwurfs-PR geöffnet. Push erst nach Bestätigung gesendet und denselben bereits veröffentlichten SHA bestätigt. Der vorhandene PR-Link blieb erreichbar. Frühere Live-Tests belegen separat den ausgewählten Commit und das Erstellen des Entwurfs-PR. |
+
+Ein langer Git-Wert verursachte horizontalen Überlauf und verdrängte die Navigation aus dem sichtbaren Bereich. `6f3c7e3` korrigiert den Zeilenumbruch. Der Browser-Test mit langem Branchnamen und SHA sowie die Live-Nachprüfung bei 360 und 390 px sind grün. [Browser-CI 52977212234](https://github.com/dobson911/DevPilot/actions/runs/52977212234).
+
+Das aktualisierte Linux-ARM64-Artefakt für `6f3c7e3dec6580db3a5b3a7be1b7b2a4eea5a83b` wurde exportiert. Manifest, Archiv und installierte Image-IDs stimmen überein. Manifest-SHA256 `60f8b3c74d94ff653e8f7af534eba4c1af7c7441fa6573bb35ca295dea3c02fe`.
