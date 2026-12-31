@@ -17,6 +17,7 @@ let writes = 0
 let lostResponse = true
 let remoteId = 7
 let base = '1'.repeat(40)
+let revisionUnavailable = false
 const workspaces = new Map()
 const effects = []
 
@@ -43,7 +44,10 @@ function open() {
     effects.push([action, id])
   })
   registerGitHub(app, {
-    issueRun: { revision: async () => base, start },
+    issueRun: { async revision() {
+      if (revisionUnavailable) throw new Error('Git runtime busy')
+      return base
+    }, start },
     directory, issueStateDirectory: directory, token: 'fixture-only', allowed: new Set(['owner/private']),
     projectExists: id => ['project', 'legacy'].includes(id),
     repository: id => ({ slug: 'owner/private', base: 'main', remoteId: id === 'project' ? 7 : undefined }),
@@ -97,6 +101,9 @@ try {
   assert.equal((await post({ action: 'close', number: 1, confirmed: false })).statusCode, 400)
   assert.equal((await post({ action: 'close', number: 1 }, prefix.replace('/project/', '/legacy/'))).statusCode, 403)
   const previewRoute = prefix + '/1/run-preview'
+  revisionUnavailable = true
+  assert.equal((await app.inject(previewRoute)).statusCode, 503)
+  revisionUnavailable = false
   const runRoute = prefix + '/1/run'
   assert.equal((await app.inject(prefix + '/2/run-preview')).statusCode, 404)
   const preview = (await app.inject(previewRoute)).json()

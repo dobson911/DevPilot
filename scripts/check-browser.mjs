@@ -220,7 +220,7 @@ try {
   await page.getByRole('heading', { name: 'Browser-Abnahme' }).waitFor()
   assert.deepEqual(importRequest, { repo: 'fixture/private', branch: 'feature', sha: 'b'.repeat(40), remoteId: 8 })
 
-  const issueFixture = { number: 7, title: 'Mobile Issue-Probe', state: 'open', body: 'Testbeschreibung', labels: [] }
+  const issueFixture = { number: 7, title: 'Mobile Issue-Probe', state: 'open', body: 'Erwartete Aktion: ' + 'Eine ausfuehrliche Issue-Beschreibung mit mehreren Woertern. '.repeat(30), labels: [] }
   await page.route('**/github/issues?*', route => route.fulfill({ json: {
     available: true, writable: true, issues: [issueFixture], hasNext: false,
   } }))
@@ -258,6 +258,7 @@ try {
   await runPreview.getByText('b'.repeat(40)).waitFor()
   await runPreview.getByText('devpilot/' + jobKey).waitFor()
   assert.equal(runRequest, undefined)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await runPreview.getByRole('button', { name: /Lokalen Schreibauftrag/ }).tap()
   await page.waitForURL('**/laeufe/' + jobKey + '?session=' + jobKey)
   assert.deepEqual(runRequest, { key: jobKey, fingerprint: 'c'.repeat(64), base: 'b'.repeat(40), confirmed: true })

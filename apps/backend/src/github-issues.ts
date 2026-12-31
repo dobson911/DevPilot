@@ -98,7 +98,12 @@ export function registerGitHubIssues(app: FastifyInstance, options: {
 
   app.get<Detail>(prefix + '/:number/run-preview', { schema: detailSchema }, async (request, reply) => {
     const { id, number } = request.params
-    const base = await options.issueRun?.revision(id)
+    let base: string | undefined
+    try {
+      base = await options.issueRun?.revision(id)
+    } catch {
+      return reply.code(503).send({ message: 'Der Git-Basisstand konnte gerade nicht gelesen werden.' })
+    }
     if (!base) return reply.code(409).send({ message: 'Ein sauberer Git-Basisstand und eine Projektlaufzeit sind erforderlich.' })
     try {
       return reply.header('Cache-Control', 'no-store').send(await runPreview(id, number, randomUUID(), base))

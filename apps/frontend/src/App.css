@@ -1,6 +1,11 @@
+:root { --nav-height: 74px; }
+
+@media (max-width: 767px) {
+  :root { scroll-padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 8px); }
+}
+
 .app-shell {
   min-height: 100dvh;
-  --nav-height: 74px;
 }
 
 .brand {
@@ -149,7 +154,7 @@ h2 { font-size: 1.125rem; line-height: 1.35; }
 button.action { font: inherit; font-weight: 600; cursor: pointer; }
 button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 
-.project-view, .project-form { display: grid; gap: 12px; }
+.project-view, .project-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .session-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .project-form input, .project-form select, .project-form textarea {
   width: 100%;
@@ -252,4 +257,5 @@ button.action[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
 .project-tools summary { cursor: pointer; padding: 8px 0; }
 .project-view [hidden] { display: none; }
 .issue-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.issue-run-preview { min-width: 0; overflow-wrap: anywhere; }
 .project-form details label { display: block; }

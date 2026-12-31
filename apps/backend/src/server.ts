@@ -121,6 +121,7 @@ const workspaceBase = (id: string) => {
   return root
 }
 const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
+const issueRevisionRuntime = terminalRuntime ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 const worktrees = terminalRuntime ? {
   get(id: string, sessionId: string) {
     const workspace = projects.sessionWorkspace(id, sessionId)
@@ -324,9 +325,9 @@ app.get('/api/diagnostics/connections', async (_request, reply) => {
 registerGitHub(app, {
   directory: projects.directory,
   issueStateDirectory: dataDirectory,
-  issueRun: terminalRuntime ? {
+  issueRun: issueRevisionRuntime ? {
     async revision(id) {
-      const result = await executeProjectGit(terminalRuntime, id, { operation: 'revision' })
+      const result = await executeProjectGit(issueRevisionRuntime, id, { operation: 'revision' })
       return (result.result as { commit?: string } | undefined)?.commit
     },
     start: startIssueRun,

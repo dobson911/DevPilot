@@ -177,7 +177,7 @@ export default function ProjectIssues({ projectId, visible, dirty }: { projectId
       {issue.body && <p className="issue-text">{issue.body}</p>}
       {issue.state === 'open' && <button className="action" disabled={preparingRun}
         onClick={() => { void prepareRun(issue.number) }}>Codex-Auftrag ansehen</button>}
-      {runPreview && <section aria-label="Codex-Auftrag">
+      {runPreview && <section className="issue-run-preview" aria-label="Codex-Auftrag">
         <h4>Isolierter Codex-Auftrag</h4>
         <p>{runPreview.repository} #{runPreview.issue} · {runPreview.title}</p>
         <p>Basis <code>{runPreview.base}</code></p>
