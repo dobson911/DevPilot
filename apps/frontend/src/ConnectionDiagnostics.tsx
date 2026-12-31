@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 
 type Report = {
   service: string
@@ -24,21 +24,38 @@ const planStatus: Record<string, string> = {
 export default function ConnectionDiagnostics() {
   const [report, setReport] = useState<Report>()
   const [busy, setBusy] = useState(false)
+  const [pairing, setPairing] = useState<{ url: string; code?: string }>()
   const [error, setError] = useState(false)
 
   async function check() {
     setBusy(true)
     setError(false)
+    setPairing(undefined)
     try {
       const response = await fetch('/api/diagnostics/connections', { cache: 'no-store' })
       if (!response.ok) throw new Error()
-      setReport(await response.json() as Report)
+      const report = await response.json() as Report
+      setReport(report)
+      if (report.privateUrl) {
+        const url = new URL(report.privateUrl)
+        if (url.protocol === 'https:' && url.hostname.endsWith('.ts.net') && url.origin === report.privateUrl) {
+          setPairing({ url: url.origin })
+          const code = await import('qrcode').then(({ toDataURL }) =>
+            toDataURL(url.origin, { width: 192, margin: 3 })).catch(() => undefined)
+          if (code) setPairing({ url: url.origin, code })
+        }
+      }
     } catch { setError(true) }
     finally { setBusy(false) }
   }
 
   return <section className="panel" aria-labelledby="connections-heading">
-    <h2 id="connections-heading">Verbindungen</h2>
+    <h2 id="connections-heading">DevPilot einrichten</h2>
+    <ol>
+      <li>Pi-Verbindungen prüfen. Auf dem Smartphone Tailscale verbinden und die private Adresse öffnen.</li>
+      <li>Mit dem DevPilot-Passwort anmelden. Für private Repositories den GitHub-Zugriff am Server prüfen.</li>
+      <li>Bei Bedarf unter KI-Anbieter die Abo-Verbindung einrichten. Ein Testauftrag startet erst im Projekt.</li>
+    </ol>
     <button type="button" className="action" disabled={busy} onClick={() => void check()}>
       {busy ? 'Prüfung läuft' : 'Verbindungen prüfen'}
     </button>
@@ -50,7 +67,9 @@ export default function ConnectionDiagnostics() {
       <li>{gitStatus[report.github.status] ?? 'GitHub-Status unbekannt'}</li>
       <li>{report.codex.worker === 'configured' ? 'Codex-Laufzeit konfiguriert' : 'Codex-Laufzeit inaktiv'}</li>
       <li>{planStatus[report.codex.plan]}</li>
-      {report.privateUrl && <li><a href={report.privateUrl}>Private Tailscale-Adresse</a></li>}
+      {pairing && <li><a href={pairing.url}>Private Tailscale-Adresse</a></li>}
     </ul>}
+    {pairing?.code && <img src={pairing.code} width={192} height={192} alt="QR-Code der privaten DevPilot-Adresse" />}
+    <a className="action" href="#/projekte">Zu den Projekten</a>
   </section>
 }

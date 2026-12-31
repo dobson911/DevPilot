@@ -57,6 +57,15 @@ try {
   const navigation = page.getByRole('navigation', { name: 'Hauptnavigation' })
   await navigation.getByRole('link', { name: 'Einstellungen' }).tap()
   await page.getByRole('heading', { name: 'KI-Anbieter' }).waitFor()
+  await page.route('**/api/diagnostics/connections', route => route.fulfill({ json: {
+    service: 'ok', privateUrl: 'https://fixture.ts.net:18445', disk: { status: 'ok' },
+    github: { status: 'authorized' }, codex: { worker: 'configured', plan: 'stored' },
+  } }))
+  await page.getByRole('button', { name: 'Verbindungen prüfen' }).tap()
+  const pairing = page.getByRole('img', { name: 'QR-Code der privaten DevPilot-Adresse' })
+  await pairing.waitFor()
+  assert.match(await pairing.getAttribute('src'), /^data:image\/png;base64,/)
+  assert.equal(await page.getByRole('link', { name: 'Private Tailscale-Adresse' }).getAttribute('href'), 'https://fixture.ts.net:18445')
   await navigation.getByRole('link', { name: 'Projekte' }).tap()
   await page.getByLabel('Projektname').fill('Browser-Abnahme')
   await page.getByRole('button', { name: 'Projekt anlegen' }).tap()
