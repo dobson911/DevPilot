@@ -71,7 +71,7 @@ Repo-Umbenennung und Rechtewechsel, leere/offline/stale Repos, geschützte Branc
 
 Motorola-PWA und Dirty-Buffer-Update sowie `check-browser.mjs` für Editor und mobile Oberfläche.
 
-Navigation, Deep Links und Zurück-Taste über alle Kontexte prüfen. Motorola mit Tastatur, 360/390 px und allen fünf eigenständig ausgeführten Kernabläufen dokumentieren. Tap-Messung entfällt. Die Nutzerwertung ist offen.
+Navigation, Deep Links und Zurück-Taste über alle Kontexte prüfen. Motorola mit Tastatur, 360/390 px und allen fünf eigenständig ausgeführten Kernabläufen dokumentieren. Tap-Messung entfällt. Der Eigentümer hat für die Bedienung 4/5 akzeptiert.
 
 - [ ] QA-MOB-01 · P0 – Vier globale Menüs, vier Projekt-Tabs, ein Hauptinhalt; weitere Bestandstools auffindbar.
 - [ ] QA-MOB-02 · P0 – Repo, Branch, Workspace, Session bleiben beim Wechsel konsistent; Deep Links/Zurück-Taste führen in denselben Kontext.
@@ -179,7 +179,15 @@ Laufzeitvalidierung und Versionierung der Schnittstellen, Provider-Kompatibilit�
 | PWA-08 | Blockiert durch fehlende Pflichtnachweise und Eigentümerfreigabe. |
 | W20-01/02 | ARM64-Preflight, privater QR und Anbieterpfad belegt. Installationsabbruch/Resume und vollständigen Negativtest ergänzen. |
 | W20-03 | Verbindungsdiagnose belegt. DNS-, TLS-, Auth-, Speicher- und Dienstfehler samt Redaction vollständig prüfen. |
-| W20-04 | Verschlüsselter Restore, Session/Worktree und RTO belegt. Fehlerfälle für Schlüssel/Speicher und RPO-Zuordnung ergänzen. |
-| W20-05 | Update, isolierter Rollback, früherer Pi-Reboot und Dry-run-Uninstall belegt. Erzwungenen Health-Fehler im Updatepfad ergänzen. |
+| W20-04 | Verschlüsselter Restore, Session/Worktree und RTO belegt. Falscher Schlüssel, abgeschnittenes Archiv und vorhandenes Restore-Ziel wurden abgewiesen. Speichermangel und RPO-Zuordnung ergänzen. |
+| W20-05 | Update, isolierter Rollback, früherer Pi-Reboot und Dry-run-Uninstall belegt. Fehler beim Start eines isolierten Kandidaten und Wiederanlauf des alten Backends aus einer separaten Sicherung geprüft. Health-Fehler nach einem gestarteten Update bleiben separat offen. |
 
 Die formale Freigabe erfordert alle Pflichtnachweise, eine Nutzerwertung von mindestens 4/5 und die separate Eigentümerfreigabe. Status bleibt offen.
+
+## Ergänzende Fehlertests am Pi und Adaptertests
+
+- Anwendungskandidat `575cf37`, Raspberry Pi 4B, Docker Rootless. Der Preflight wies eine abweichende Commit-ID, eine öffentliche URL und ein fehlendes Datenverzeichnis ab.
+- Die Restore-Prüfung wies einen falschen Schlüssel, ein abgeschnittenes Archiv und ein bereits vorhandenes Ziel ab. Bei falschem Schlüssel und unvollständigem Archiv entstand kein Restore-Ziel. Der Marker im vorhandenen Ziel blieb erhalten.
+- Ein isolierter Kandidat ohne konfiguriertes Admin-Passwort beendete sich beim Start mit Exitcode 1. Mit dem vorherigen Backend-Image und einer weiteren isoliert wiederhergestellten Kopie waren danach Anmeldung und Projektliste erreichbar. Der Vergleichsstack antwortete weiterhin.
+- `check-codex-app-server.mjs`, `check-codex-adapter.mjs` und `check-claude-adapter.mjs` lokal auf `b8facfd` erneut bestanden. Browser-CI [52975947950](https://github.com/dobson911/DevPilot/actions/runs/52975947950) ist grün.
+- Die Nachweise decken Teilpunkte der Pflichtkriterien ab. Die Mindeststände bleiben bis zur vollständigen Prüfung der jeweiligen Kriterien bestehen.
