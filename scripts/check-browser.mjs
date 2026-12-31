@@ -186,10 +186,12 @@ try {
   await site.getByRole('button', { name: 'Vorschau starten' }).waitFor()
   assert.equal((await popup.reload()).status(), 403)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  const reviewWorkspace = '7ba61bfb-ea85-4541-91be-1636f28265bf'
   const fixture = new DatabaseSync(join(data, 'runs.sqlite'), { timeout: 5000 })
   try {
     fixture.prepare('INSERT INTO runs VALUES (?, ?, ?, ?)').run('dashboard-fixture', id, 'completed', new Date().toISOString())
     fixture.prepare('INSERT INTO conversation_runs VALUES (?, ?)').run('dashboard-fixture', dashboardSession)
+    fixture.prepare('INSERT INTO run_workspaces VALUES (?, ?)').run('dashboard-fixture', reviewWorkspace)
     const event = fixture.prepare('INSERT INTO run_events (run_id, sequence, type, message, timestamp) VALUES (?, ?, ?, ?, ?)')
     event.run('dashboard-fixture', 1, 'status', 'running', new Date().toISOString())
     event.run('dashboard-fixture', 2, 'status', 'completed', new Date().toISOString())
@@ -205,6 +207,13 @@ try {
   let reviewSockets = 0
   const observeReview = socket => { if (socket.url().includes('/dashboard-fixture/events')) reviewSockets++ }
   page.on('websocket', observeReview)
+  const reviewCommit = 'a'.repeat(40)
+  await page.route('**/api/projects/' + id + '/github', route => route.fulfill({ json: {
+    repository: { slug: 'fixture/private', base: 'main' }, writable: true,
+  } }))
+  await page.route('**/api/projects/' + id + '/github/' + reviewWorkspace, route => route.fulfill({ json: {
+    branch: 'devpilot/' + 'a'.repeat(48), commit: reviewCommit, pull: null, checks: [],
+  } }))
   await page.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
   await runs.getByRole('button', { name: 'Wiederherstellen' }).waitFor()
   assert.match(page.url(), /\/laeufe\/dashboard-fixture/)
@@ -214,6 +223,11 @@ try {
   // The development server's StrictMode may open the initial socket twice.
   assert.ok(reviewSockets >= 1 && reviewSockets <= 2, 'Unexpected run replay reconnect loop')
   page.off('websocket', observeReview)
+  await runs.getByText(reviewCommit, { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= visualViewport.width), true)
+  await navigation.getByRole('link', { name: 'Einstellungen' }).tap()
+  await page.goBack()
+  await runs.getByText(reviewCommit, { exact: true }).waitFor()
 
   await page.setViewportSize({ width: 390, height: 800 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
