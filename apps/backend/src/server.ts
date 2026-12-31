@@ -4,15 +4,19 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
+import { inspectConnections } from './connection-diagnostics.js'
 import { registerAccess } from './access.js'
+import { registerApiContract } from './api-contract.js'
 import { openCredentialVault, providers } from './credential-vault.js'
 import { registerPreviews } from './previews.js'
 import { registerRunEvents } from './run-events.js'
 import { createCodexAgent } from './codex-agent.js'
+import { createCodexAppServer } from './codex-app-server.js'
+import type { AgentAdapter } from './codex-agent.js'
 import { createClaudeAgent } from './claude-agent.js'
 import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
-import { listProjectFiles, ProjectFileError, readProjectText, writeProjectText } from './project-files.js'
+import { registerProjectFiles } from './project-file-routes.js'
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
 import { registerProjectNotifications } from './project-notifications.js'
@@ -21,9 +25,17 @@ import { copyBuild, registerDeployments } from './project-deployments.js'
 import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
 const app = Fastify({
-  logger: true
+  logger: true,
+  logController: new Fastify.LogController({ disableRequestLogging: true }),
 });
 
+registerApiContract(app)
+app.addHook('onRequest', async (request, reply) => {
+  const generation = request.headers['x-devpilot-api']
+  if (generation !== undefined && generation !== '1' && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+    return reply.code(409).send({ code: 'CLIENT_UPDATE_REQUIRED', message: 'Lade DevPilot neu, um weiterzuarbeiten.' })
+  }
+})
 await app.register(websocket, { options: { maxPayload: 4096 } })
 
 const bindHost = process.env.DEVPILOT_BIND_HOST ?? '127.0.0.1'
@@ -89,7 +101,8 @@ const projectIdentity = {
 }
 if (agentNetwork) await assertRootlessDocker()
 const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
-const agents = agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
+const codexWorker = process.env.DEVPILOT_CODEX_WORKER
+const agents: AgentAdapter[] = codexWorker ? [createCodexAppServer(codexWorker, id => join(workspaceBase(id), id))] : agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
   { kind: 'codex', network: agentNetwork }, projects.workspace, projects.toolchain))] : []
 if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
@@ -108,16 +121,18 @@ const workspaceBase = (id: string) => {
   return root
 }
 const terminalRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
+const issueRevisionRuntime = terminalRuntime ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
+const githubStatusRuntime = terminalRuntime ? createProjectRuntime(projects.directory, projectIdentity, { kind: 'offline', readOnly: true }, projects.workspace, projects.toolchain) : undefined
 const worktrees = terminalRuntime ? {
   get(id: string, sessionId: string) {
     const workspace = projects.sessionWorkspace(id, sessionId)
     return workspace?.ready ? workspace.id : undefined
   },
-  async change(id: string, sessionId: string, remove: boolean) {
+  async change(id: string, sessionId: string, remove: boolean, requestedWorkspace?: string) {
     const existing = projects.sessionWorkspace(id, sessionId)
     if (remove && !existing) return
     if (!remove && existing?.ready) return
-    const workspaceId = existing?.id ?? randomUUID()
+    const workspaceId = existing?.id ?? requestedWorkspace ?? randomUUID()
     const base = join(realpathSync(projects.directory), '.worktrees')
     try {
       mkdirSync(base, { recursive: true, mode: 0o750 })
@@ -183,7 +198,7 @@ const deployment = await registerDeployments(app, dataDirectory, {
   } : undefined,
 })
 
-registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
+const startIssueRun = registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   agents, access.authorized, acquireProject, terminalRuntime ? async id => {
     const snapshot = await executeProjectGit(terminalRuntime, id, { operation: 'snapshot' })
     return snapshot.result as GitSnapshot | undefined
@@ -201,8 +216,8 @@ registerRunEvents(app, dataDirectory, id => projectIdPattern.test(id) && Boolean
     return { exitCode: result.exitCode, commit }
   } : undefined, projects.rules, notify, worktrees ? {
     get: worktrees.get,
-    async change(id, sessionId, remove) {
-      const error = await worktrees.change(id, sessionId, remove)
+    async change(id, sessionId, remove, workspaceId) {
+      const error = await worktrees.change(id, sessionId, remove, workspaceId)
       if (error) throw new Error(error)
     },
   } : undefined, deployment.verify, terminalRuntime ? async (id, runId, action) => {
@@ -292,15 +307,40 @@ app.addHook('onClose', async () => projects.close())
 
 const githubTokenFile = process.env.DEVPILOT_GITHUB_TOKEN_FILE
 if (githubTokenFile && !process.env.DEVPILOT_PUBLIC_ORIGIN) throw new Error('Private GitHub-Zugänge benötigen HTTPS.')
+let runningDiagnostics: ReturnType<typeof inspectConnections> | undefined
+app.get('/api/diagnostics/connections', async (_request, reply) => {
+  let planExpiresAt: number | undefined
+  try {
+    const plan = vault?.get('chatgpt-plan')
+    if (plan) planExpiresAt = (JSON.parse(plan) as { expiresAt?: number }).expiresAt
+  } catch { /* Report the connection as unavailable. */ }
+  runningDiagnostics ??= inspectConnections({
+    directory: dataDirectory, origin: process.env.DEVPILOT_PUBLIC_ORIGIN,
+    workerConfigured: agents.some(agent => agent.id === 'codex'),
+    planEnabled: process.env.DEVPILOT_CHATGPT_PLAN === '1', planExpiresAt,
+    githubRepo: process.env.DEVPILOT_GITHUB_REPOSITORIES?.split(',')[0]?.trim(),
+    githubToken: githubTokenFile ? readFileSync(githubTokenFile, 'utf8').trim() : undefined,
+  }).finally(() => { runningDiagnostics = undefined })
+  return reply.header('Cache-Control', 'no-store').send(await runningDiagnostics)
+})
 registerGitHub(app, {
   directory: projects.directory,
+  issueStateDirectory: dataDirectory,
+  issueRun: issueRevisionRuntime ? {
+    async revision(id) {
+      const result = await executeProjectGit(issueRevisionRuntime, id, { operation: 'revision' })
+      return (result.result as { commit?: string } | undefined)?.commit
+    },
+    start: startIssueRun,
+  } : undefined,
   token: githubTokenFile ? readFileSync(githubTokenFile, 'utf8').trim() : undefined,
   allowed: new Set((process.env.DEVPILOT_GITHUB_REPOSITORIES ?? '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean)),
   owner: agentNetwork ? projectIdentity : undefined,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   repository: projects.github, importProject: projects.importGitHub, acquireProject, workspace: projects.workspace,
-  branch: terminalRuntime ? async (id, commit) => {
-    const result = await executeProjectGit(terminalRuntime, id, commit ? { operation: 'export-branch', commit } : { operation: 'branch' })
+  branch: terminalRuntime && githubStatusRuntime ? async (id, commit) => {
+    const result = await executeProjectGit(commit ? terminalRuntime : githubStatusRuntime, id,
+      commit ? { operation: 'export-branch', commit } : { operation: 'branch' })
     if (!result.result) throw new Error('Git-Branch konnte nicht gelesen werden.')
     return result.result as { branch: string; commit: string; bundle?: string }
   } : undefined,
@@ -310,14 +350,11 @@ app.get('/api/projects', async () => projects.list())
 app.get<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) => {
   const { id } = request.params
   const project = projectIdPattern.test(id) ? projects.get(id) : undefined
-  return project ?? reply.code(404).send({ message: 'Projekt nicht gefunden.' })
+  return project ? { ...project, repository: projects.github(id) } : reply.code(404).send({ message: 'Projekt nicht gefunden.' })
 })
 
-app.post('/api/projects', async (request, reply) => {
-  const body = request.body
-  const name = typeof body === 'object' && body !== null && 'name' in body && typeof body.name === 'string'
-    ? body.name.trim()
-    : ''
+app.post<{ Body: { name?: unknown } }>('/api/projects', async (request, reply) => {
+  const name = typeof request.body?.name === 'string' ? request.body.name.trim() : ''
   if (name.length === 0 || name.length > 100 || /[\u0000-\u001f\u007f]/u.test(name)) {
     return reply.code(400).send({ message: 'Der Projektname muss 1 bis 100 Zeichen enthalten.' })
   }
@@ -326,80 +363,7 @@ app.post('/api/projects', async (request, reply) => {
   return reply.code(201).header('Location', `/api/projects/${project.id}`).send(project)
 })
 
-type ProjectFileRequest = { Params: { id: string }; Querystring: { path?: string } }
-
-const pathQuery = {
-  type: 'object',
-  properties: { path: { type: 'string', maxLength: 4096 } },
-} as const
-
-function projectFileRoute<T>(read: (directory: string, id: string, path: string) => Promise<T>) {
-  return async (request: import('fastify').FastifyRequest<ProjectFileRequest>, reply: import('fastify').FastifyReply) => {
-    const { id } = request.params
-    if (!workspaceExists(id)) {
-      return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    }
-
-    reply.header('Cache-Control', 'no-store')
-    try {
-      return await read(workspaceBase(id), id, request.query.path ?? '')
-    } catch (error) {
-      if (error instanceof ProjectFileError) {
-        return reply.code(error.statusCode).send({ message: error.message })
-      }
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        return reply.code(404).send({ message: 'Datei oder Verzeichnis nicht gefunden.' })
-      }
-      if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
-        return reply.code(403).send({ message: 'Dieser Pfad ist im Projekt nicht zugänglich.' })
-      }
-      request.log.error({ err: error }, 'Project file request failed')
-      return reply.code(500).send({ message: 'Der Projektpfad konnte nicht gelesen werden.' })
-    }
-  }
-}
-
-app.get<ProjectFileRequest>('/api/projects/:id/files', { schema: { querystring: pathQuery } }, projectFileRoute(listProjectFiles))
-app.get<ProjectFileRequest>('/api/projects/:id/file', { schema: { querystring: pathQuery } }, projectFileRoute(readProjectText))
-
-type ProjectWriteRequest = ProjectFileRequest & { Body: { text: string; version: string } }
-app.put<ProjectWriteRequest>('/api/projects/:id/file', {
-  schema: {
-    querystring: pathQuery,
-    body: {
-      type: 'object', required: ['text', 'version'], additionalProperties: false,
-      properties: { text: { type: 'string' }, version: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
-    },
-  },
-  bodyLimit: 1600000,
-}, async (request, reply) => {
-  const { id } = request.params
-  if (!workspaceExists(id)) {
-    return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-  }
-  const release = acquireProject(id)
-  if (!release) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung. Versuche es danach erneut.' })
-
-  try {
-    return await writeProjectText(workspaceBase(id), id, request.query.path ?? '', request.body.text, request.body.version)
-  } catch (error) {
-    if (error instanceof ProjectFileError) {
-      return reply.code(error.statusCode).send({
-        message: error.message, ...(error.statusCode === 409 ? { code: 'FILE_CHANGED' } : {}),
-      })
-    }
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return reply.code(404).send({ message: 'Datei nicht gefunden.' })
-    if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
-      return reply.code(403).send({ message: 'Datei kann nicht gespeichert werden.' })
-    }
-    request.log.error({ err: error }, 'Project file write failed')
-    return reply.code(500).send({ message: 'Datei konnte nicht gespeichert werden.' })
-  } finally {
-    release()
-  }
-})
+registerProjectFiles(app, workspaceExists, workspaceBase, acquireProject)
 
 const previewRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 await registerPreviews(app, {

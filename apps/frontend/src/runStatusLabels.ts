@@ -1,3 +1,3 @@
 export const runStatusLabels: Record<string, string> = {
-  queued: 'Wartet', running: 'Läuft', completed: 'Abgeschlossen', interrupted: 'Unterbrochen', failed: 'Fehlgeschlagen', cancelled: 'Abgebrochen',
+  recovery_required: 'Abgleich erforderlich', queued: 'Wartet', running: 'Läuft', completed: 'Abgeschlossen', interrupted: 'Unterbrochen', failed: 'Fehlgeschlagen', cancelled: 'Abgebrochen',
 }

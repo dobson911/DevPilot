@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { AcquireProject } from './project-locks.js'
-import { DatabaseSync } from 'node:sqlite'
+import { openVersionedStore } from './sqlite-store.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -40,9 +40,7 @@ export async function registerDeployments(app: FastifyInstance, data: string, op
 }) {
   const directory = join(data, 'deployments')
   await mkdir(directory, { recursive: true })
-  const db = new DatabaseSync(join(data, 'deployments.sqlite'))
-  app.addHook('onClose', async () => db.close())
-  db.exec(`
+  const db = openVersionedStore(join(data, 'deployments.sqlite'), [db => db.exec(`
     CREATE TABLE IF NOT EXISTS verified_builds (
       project_id TEXT NOT NULL, sha TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (project_id, sha)
     ) STRICT;
@@ -54,7 +52,8 @@ export async function registerDeployments(app: FastifyInstance, data: string, op
       previous TEXT REFERENCES releases(id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS deployment_active ON deployment_targets(active);
-  `)
+  `)])
+  app.addHook('onClose', async () => db.close())
   const verify = db.prepare('INSERT OR REPLACE INTO verified_builds VALUES (?, ?, ?)')
   const lastVerified = db.prepare('SELECT sha FROM verified_builds WHERE project_id = ? ORDER BY created_at DESC LIMIT 10')
   const insertRelease = db.prepare('INSERT INTO releases VALUES (?, ?, ?, ?)')

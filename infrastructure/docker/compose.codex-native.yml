@@ -1,0 +1,17 @@
+services:
+  backend:
+    environment:
+      DEVPILOT_CODEX_WORKER: /usr/local/lib/devpilot/codex-native-launcher.mjs
+    volumes:
+      - type: bind
+        source: "${DEVPILOT_NATIVE_SOCKET_DIR:?Set the host directory containing worker.sock}"
+        target: /run/devpilot-native
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${DEVPILOT_NATIVE_LAUNCHER:?Set the absolute launcher path on the Pi}"
+        target: /usr/local/lib/devpilot/codex-native-launcher.mjs
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import ProjectFiles from './ProjectFiles'
 import ProjectToolchain from './ProjectToolchain'
@@ -9,17 +9,36 @@ import ProjectPreview from './ProjectPreview'
 import ProjectTerminal from './ProjectTerminal'
 import ProjectGitHub, { GitHubImport } from './ProjectGitHub'
 import ProjectGit from './ProjectGit'
+import ProjectIssues from './ProjectIssues'
+import { projectTabs, projectTools, projectLink, type ProjectTab } from './project-navigation'
 
-type Project = { id: string; name: string; createdAt: string }
+type Project = { id: string; name: string; createdAt: string; repository?: { slug: string; base: string; baseSha?: string } }
 type LoadState = { kind: 'loading' | 'error' | 'missing' } | { kind: 'ready'; projects: Project[] }
 
 function projectDate(project: Project) {
   return <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleString('de-DE')}</time>
 }
 
-export default function Projects({ projectId, runId, sessionId }: { projectId: string | null; runId?: string; sessionId?: string }) {
+export default function Projects({ projectId, runId, sessionId, tab, onDirtyChange }: {
+  projectId: string | null; runId?: string; sessionId?: string; tab: ProjectTab; onDirtyChange(dirty: boolean): void
+}) {
   const [workspaceId, setWorkspaceId] = useState<string>()
   const workingProject = workspaceId ?? projectId
+  const [codeContext, setCodeContext] = useState<{ workspace: string | null; text: string }>()
+  const [dirtyPaths, setDirtyPaths] = useState<Set<string>>(() => new Set())
+  const hasDrafts = dirtyPaths.size > 0
+  useEffect(() => {
+    onDirtyChange(hasDrafts)
+    return () => onDirtyChange(false)
+  }, [hasDrafts, onDirtyChange])
+  const onDirty = useCallback((path: string, dirty: boolean) => {
+    setDirtyPaths(previous => {
+      const next = new Set(previous)
+      if (dirty) next.add(path)
+      else next.delete(path)
+      return next
+    })
+  }, [])
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [name, setName] = useState('')
@@ -120,6 +139,9 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
             <div key={project.id} className="project-detail">
               <h3>{project.name}</h3>
               <p>Angelegt am {projectDate(project)}</p>
+              {project.repository && <p>{project.repository.slug} · Basisbranch <strong>{project.repository.base}</strong>
+                {project.repository.baseSha && <> · <code>{project.repository.baseSha.slice(0, 12)}</code></>}
+              </p>}
             </div>
           )) : load.projects.length === 0 ? <p>Es gibt noch keine Projekte.</p> : (
             <ul className="project-list">
@@ -137,15 +159,35 @@ export default function Projects({ projectId, runId, sessionId }: { projectId: s
       </section>
       {projectId && load.kind === 'ready' && (
         <>
-          <ProjectFiles key={workingProject} projectId={workingProject ?? projectId} />
-          <ProjectToolchain key={projectId} projectId={projectId} />
-          <ProjectRules projectId={projectId} />
-          <ProjectRuns key={runId ?? projectId} projectId={projectId} initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} />
-          <ProjectDeployment key={projectId} projectId={projectId} />
-          <ProjectPreview key={workingProject} projectId={workingProject ?? projectId} />
-          <ProjectTerminal key={workingProject} projectId={workingProject ?? projectId} />
-          <ProjectGitHub key={workspaceId ?? projectId} projectId={projectId} workspaceId={workspaceId} />
-          <ProjectGit key={workingProject} projectId={workingProject ?? projectId} />
+          <nav className="project-tabs" aria-label="Projektbereiche">
+            {projectTabs.map(({ id, label }) => <a key={id} href={projectLink(projectId, id, sessionId)}
+              aria-current={tab === id ? 'page' : undefined}>{label}</a>)}
+          </nav>
+          <details className="project-tools">
+            <summary>Projektwerkzeuge</summary>
+            <nav className="project-tabs" aria-label="Projektwerkzeuge">
+              {projectTools.map(({ id, label }) => <a key={id} href={projectLink(projectId, id, sessionId)}
+                aria-current={tab === id ? 'page' : undefined}>{label}</a>)}
+            </nav>
+          </details>
+          <div hidden={tab !== 'arbeit'}>
+            <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId} visible={tab === 'arbeit'}
+              initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} dirty={dirtyPaths.size > 0}
+              codeContext={codeContext?.workspace === workingProject ? codeContext?.text : undefined}
+              clearContext={() => setCodeContext(undefined)} />
+          </div>
+          <div hidden={tab !== 'dateien'}><ProjectFiles key={workingProject} projectId={workingProject ?? projectId}
+            onDirty={onDirty} onContext={text => { setCodeContext({ workspace: workingProject, text }); window.location.hash = projectLink(projectId, 'arbeit', sessionId) }} /></div>
+          <div hidden={tab !== 'issues'}><ProjectIssues projectId={projectId} visible={tab === 'issues'} dirty={dirtyPaths.size > 0} /></div>
+          {tab === 'git' && <>
+            <ProjectGit key={'git:' + (workingProject)} projectId={workingProject ?? projectId} />
+            <ProjectGitHub key={'github:' + (workspaceId ?? projectId)} projectId={projectId} workspaceId={workspaceId} />
+          </>}
+          {tab === 'profile' && <ProjectToolchain projectId={projectId} />}
+          {tab === 'regeln' && <ProjectRules projectId={projectId} />}
+          {tab === 'deployment' && <ProjectDeployment projectId={projectId} />}
+          {tab === 'vorschau' && <ProjectPreview key={'preview:' + (workingProject)} projectId={workingProject ?? projectId} />}
+          {tab === 'terminal' && <ProjectTerminal key={'terminal:' + (workingProject)} projectId={workingProject ?? projectId} />}
         </>
       )}
     </div>

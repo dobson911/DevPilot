@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import Fastify from 'fastify'
+import { createProjectLocks } from '../apps/backend/dist/project-locks.js'
+import { registerProjectFiles } from '../apps/backend/dist/project-file-routes.js'
 import { registerRunEvents } from '../apps/backend/dist/run-events.js'
 
 const data = await mkdtemp(join(tmpdir(), 'devpilot-sessions-'))
@@ -29,9 +31,13 @@ const agentWorkspaces = []
 let snapshot = { head: 'head', entries: [{ path: 'existing.txt', text: 'before', fingerprint: 'old' }] }
 const agent = {
   id: 'fixture',
-  async run({ projectId, prompt, signal, onReply, writableDirectories }) {
+  async run({ projectId, prompt, signal, onReply, writableDirectories, onApproval }) {
     agentWorkspaces.push({ projectId, writableDirectories })
     prompts.push(prompt)
+    if (prompt.endsWith('fixture approval')) {
+      onReply(await onApproval('node --version', signal) ? 'approved' : 'declined')
+      return
+    }
     if (prompt.endsWith('wait for cancellation')) {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
       return
@@ -47,7 +53,13 @@ const agent = {
 }
 function open() {
   const app = Fastify()
-  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent], undefined, undefined, async () => snapshot, async (id, name, signal, log) => {
+  const acquire = createProjectLocks()
+  registerProjectFiles(app, id => id === 'alpha', () => data, acquire)
+  const scopedAgent = {
+    id: 'modes', workModes: true,
+    async run({ readOnly, onReply }) { onReply(readOnly ? 'read-only' : 'workspace-write') },
+  }
+  registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent, scopedAgent], undefined, acquire, async () => snapshot, async (id, name, signal, log) => {
     log(id + ' ' + name)
     if (name === 'lint') {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
@@ -171,7 +183,35 @@ try {
   assert.match(prompts.at(-1), /Multi guidance/)
   assert.match(prompts.at(-1), /Multi acceptance/)
   assert.deepEqual(agentWorkspaces.at(-1), { projectId: 'fixture-worktree', writableDirectories: ['src'] })
+  const multiRuns = '/api/projects/multi/runs'
+  async function waitForRun(path, status) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await request('GET', path, 200)).run.status === status) return
+      await delay(20)
+    }
+    assert.fail('Unexpected final run status at ' + path)
+  }
+  await waitForRun(multiRuns + '/' + worktreeRun.id, 'completed')
+  const failedVerification = await request('POST', '/api/projects/multi/checks/build/runs', 201, { conversationId: 'first', sourceRunId: worktreeRun.id })
+  await waitForRun(multiRuns + '/' + failedVerification.id, 'failed')
+  const followUpRequest = { agentId: 'modes', conversationId: 'first', mode: 'repair',
+    confirmed: true, failedCheckId: failedVerification.id, prompt: 'Repair only the failed check' }
+  await request('POST', multiRuns, 400, { ...followUpRequest, confirmed: false })
+  await request('POST', multiRuns, 409, { ...followUpRequest, conversationId: 'second' })
+  const followUp = await request('POST', multiRuns, 201, followUpRequest)
+  await waitForRun(multiRuns + '/' + followUp.id, 'completed')
+  assert.equal((await request('POST', multiRuns, 200, followUpRequest)).id, followUp.id)
+  assert.equal((await request('GET', multiRuns + '/' + worktreeRun.id + '/review', 200)).followUp, followUp.id)
+  const nested = await request('POST', '/api/projects/multi/checks/build/runs', 201, { conversationId: 'first', sourceRunId: followUp.id })
+  await waitForRun(multiRuns + '/' + nested.id, 'failed')
+  await request('POST', multiRuns, 409, { ...followUpRequest, failedCheckId: nested.id })
+  console.log('PASS: confirmed worktree repair is idempotent and cannot chain')
+
   const blocker = await start('legacy', 'wait for cancellation')
+  const leaseDb = new DatabaseSync(join(data, 'runs.sqlite'), { readOnly: true })
+  try {
+    assert.equal(leaseDb.prepare('SELECT run_id FROM execution_lease WHERE slot = 1').get().run_id, blocker.id)
+  } finally { leaseDb.close() }
   assert.equal(blocker.status, 'running')
   const enqueue = prompt => request('POST', runs, 202, {
     agentId: 'fixture', conversationId: separate.id, prompt, enqueue: true,
@@ -180,12 +220,28 @@ try {
   const discarded = await enqueue('Discarded queue item')
   await request('PATCH', other, 409, { archived: true })
   await request('POST', runs + '/' + discarded.id + '/cancel', 202)
+  const overflow = []
+  for (let index = 0; index < 49; index++) overflow.push(await enqueue('Queue capacity probe ' + index))
+  await request('POST', runs, 429, { agentId: 'fixture', conversationId: separate.id, prompt: 'Over capacity', enqueue: true })
+  for (const queued of overflow) await request('POST', runs + '/' + queued.id + '/cancel', 202)
   await app.close()
   const simulatedCrash = new DatabaseSync(join(data, 'runs.sqlite'))
   simulatedCrash.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(blocker.id)
   simulatedCrash.close()
   app = open()
-  assert.equal((await request('GET', runs + '/' + blocker.id, 200)).run.status, 'interrupted')
+  assert.equal((await request('GET', runs + '/' + blocker.id, 200)).run.status, 'recovery_required')
+  assert.equal((await request('GET', runs + '/latest', 200)).run.id, blocker.id)
+  await request('GET', runs + '/' + blocker.id + '/retry-draft', 404)
+  const recoveryPath = runs + '/' + blocker.id + '/recovery'
+  assert.equal((await request('GET', recoveryPath, 200)).head, 'head')
+  await request('POST', recoveryPath, 400, { confirmed: false })
+  await delay(550)
+  assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'queued')
+  await app.close()
+  app = open()
+  assert.equal((await request('GET', runs + '/' + blocker.id, 200)).run.status, 'recovery_required')
+  await request('POST', recoveryPath, 200, { confirmed: true })
+  await request('POST', recoveryPath, 409, { confirmed: true })
   assert.equal((await request('GET', runs + '/' + blocker.id + '/retry-draft', 200)).prompt, 'wait for cancellation')
   assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'queued')
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -197,6 +253,74 @@ try {
   assert.equal(prompts.some(prompt => prompt.endsWith('Discarded queue item')), false)
 
   console.log('PASS: session migration, persistence, context isolation, project ownership, archive and cancellation')
+  const project = join(data, 'alpha')
+  await mkdir(project)
+  await writeFile(join(project, 'example.txt'), 'original')
+  const file = '/api/projects/alpha/file?path=example.txt'
+  const { version } = await request('GET', file, 200)
+  const locked = await start('legacy', 'wait for cancellation')
+  await request('PUT', file, 409, { text: 'blocked', version })
+  const operation = '/api/projects/alpha/file-operation?path=extra.txt'
+  assert.equal((await request('POST', operation, 409, { operation: 'create' })).code, 'WORKSPACE_BUSY')
+  await request('POST', runs + '/' + locked.id + '/cancel', 202)
+  await waitForStatus('cancelled')
+  await request('PUT', file, 200, { text: 'unlocked', version })
+
+  if (process.platform === 'linux') {
+    const folder = join(project, 'folder')
+    const staged = join(project, 'staged')
+    const outside = join(data, 'outside')
+    await mkdir(folder)
+    await mkdir(outside)
+    await writeFile(join(folder, 'example.txt'), 'inside')
+    await writeFile(join(outside, 'example.txt'), 'outside')
+    const nested = '/api/projects/alpha/file?path=folder%2Fexample.txt'
+    const { version: inside } = await request('GET', nested, 200)
+    async function swap() {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await rename(folder, staged)
+        await symlink(outside, folder, 'dir')
+        await unlink(folder)
+        await rename(staged, folder)
+      }
+    }
+    await Promise.all([
+      swap(),
+      (async () => {
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const read = await app.inject({ method: 'GET', url: nested })
+          assert.ok([200, 403, 404].includes(read.statusCode), read.body)
+          if (read.statusCode === 200) assert.equal(read.json().text, 'inside')
+          const write = await app.inject({ method: 'PUT', url: nested, payload: { text: 'inside', version: inside } })
+          assert.ok([200, 403, 404, 409].includes(write.statusCode), write.body)
+        }
+      })(),
+    ])
+    const outsideText = await readFile(join(outside, 'example.txt'), 'utf8')
+    assert.equal(outsideText, 'outside')
+  }
+
+  const approvedRun = await start('legacy', 'fixture approval')
+  const approvalPath = runs + '/' + approvedRun.id + '/approvals'
+  const { approvals } = await request('GET', approvalPath, 200)
+  assert.equal(approvals.length, 1)
+  const approvalId = approvals[0].id
+  assert.equal(approvals[0].command, 'node --version')
+  await request('POST', approvalPath.replace('/alpha/', '/beta/') + '/' + approvalId, 404, { accepted: true })
+  await request('POST', approvalPath + '/missing', 404, { accepted: true })
+  assert.equal((await app.inject({ method: 'POST', url: approvalPath + '/' + approvalId, payload: { accepted: true } })).statusCode, 204)
+  await request('POST', approvalPath + '/' + approvalId, 404, { accepted: true })
+  await waitForStatus('completed')
+  const approvedChat = await request('GET', sessions + '/legacy', 200)
+  assert.equal(approvedChat.messages.at(-1).text, 'approved')
+  const work = { agentId: 'modes', conversationId: 'legacy', prompt: 'Check work mode' }
+  await request('POST', runs, 400, work)
+  await request('POST', runs, 400, { ...work, mode: 'develop' })
+  for (const [mode, expected] of [['plan', 'read-only'], ['develop', 'workspace-write']]) {
+    const started = await request('POST', runs, 201, { ...work, mode, ...(mode === 'develop' ? { confirmed: true } : {}) })
+    assert.equal((await waitForStatus('completed')).id, started.id)
+    assert.equal((await request('GET', sessions + '/legacy', 200)).messages.at(-1).text, expected)
+  }
 } finally {
   await app?.close()
   await rm(data, { recursive: true, force: true })

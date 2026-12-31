@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { openVersionedStore } from './sqlite-store.js'
 
 export const providers = ['openai', 'anthropic'] as const
 export type Provider = typeof providers[number]
@@ -12,21 +12,14 @@ export function openCredentialVault(directory: string, keyFile: string, readOnly
   if (!/^[A-Za-z0-9+/]{43}=$/u.test(encoded)) throw new Error('Der Schlüsselspeicher benötigt 32 Base64-kodierte Bytes.')
   const key = Buffer.from(encoded, 'base64')
   if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(join(directory, 'credentials.sqlite'), { readOnly })
-  try {
-    db.exec('PRAGMA busy_timeout = 5000;')
-    if (!readOnly) db.exec(`
+  const db = openVersionedStore(join(directory, 'credentials.sqlite'), [db => db.exec(`
       CREATE TABLE IF NOT EXISTS credentials (
         provider TEXT PRIMARY KEY NOT NULL,
         iv BLOB NOT NULL,
         tag BLOB NOT NULL,
         ciphertext BLOB NOT NULL
       ) STRICT;
-    `)
-  } catch (error) {
-    db.close()
-    throw error
-  }
+  `)], readOnly)
 
   return {
     configured(provider: Credential) {

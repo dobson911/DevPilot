@@ -1,23 +1,96 @@
 import { useEffect, useState } from 'react'
 
-type Branch = { branch: string; commit: string; pull: { number: number; sha: string } | null;
+type Branch = { branch: string; commit: string; pendingPush?: boolean; pull: { number: number; sha: string } | null;
   checks: { name: string; status: string; conclusion: string | null }[] }
+
+type RepositoryOption = { id: number; slug: string; defaultBranch: string; private: boolean }
+type BranchOption = { name: string; sha: string; protected: boolean }
+type Catalog = { repositories: RepositoryOption[]; hasNext: boolean }
+type Branches = { id: number; defaultBranch: string; branches: BranchOption[]; hasNext: boolean }
+
+async function githubJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { cache: 'no-store', ...init })
+  const payload = await response.json() as T & { message?: string }
+  if (!response.ok) throw new Error(payload.message ?? 'GitHub-Anfrage fehlgeschlagen.')
+  return payload
+}
+
+function readFavorites(): number[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem('devpilot.github.favorites') ?? '[]')
+    return Array.isArray(saved) ? saved.filter(id => Number.isSafeInteger(id)) : []
+  } catch { return [] }
+}
 
 export function GitHubImport({ onImport }: { onImport(id: string): void }) {
   const [repo, setRepo] = useState('')
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState({ search: '', page: 1 })
+  const [catalog, setCatalog] = useState<Catalog>()
+  const [catalogError, setCatalogError] = useState(false)
+  const [selection, setSelection] = useState<{ repo: RepositoryOption; page: number }>()
+  const [branches, setBranches] = useState<Branches>()
+  const [branchName, setBranchName] = useState('')
+  const [branchError, setBranchError] = useState(false)
+  const [favorites, setFavorites] = useState(readFavorites)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const branch = branches?.branches.find(item => item.name === branchName)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const params = new URLSearchParams({ search: query.search, page: String(query.page) })
+    void githubJson<Catalog>('/api/github/repositories?' + params, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setCatalog(result) })
+      .catch(() => { if (!controller.signal.aborted) setCatalogError(true) })
+    return () => controller.abort()
+  }, [query])
+
+  useEffect(() => {
+    if (!selection) return
+    const controller = new AbortController()
+    const slug = selection.repo.slug.split('/').map(encodeURIComponent).join('/')
+    void githubJson<Branches>('/api/github/repositories/' + slug + '/branches?page=' + selection.page,
+      { signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return
+        if (result.id !== selection.repo.id) throw new Error()
+        setBranches(result)
+        setBranchName(result.branches.some(item => item.name === result.defaultBranch) ? result.defaultBranch : '')
+      })
+      .catch(() => { if (!controller.signal.aborted) setBranchError(true) })
+    return () => controller.abort()
+  }, [selection])
+
+  function browse(page: number, term = query.search) {
+    setCatalog(undefined)
+    setCatalogError(false)
+    setQuery({ search: term, page })
+  }
+
+  function select(next?: typeof selection) {
+    setSelection(next)
+    setBranches(undefined)
+    setBranchName('')
+    setBranchError(false)
+    setError('')
+  }
+
+  function favorite(id: number) {
+    const next = favorites.includes(id) ? favorites.filter(item => item !== id) : [...favorites, id]
+    setFavorites(next)
+    try { localStorage.setItem('devpilot.github.favorites', JSON.stringify(next)) } catch { /* Optional storage. */ }
+  }
 
   async function submit() {
     setBusy(true)
     setError('')
     try {
-      const response = await fetch('/api/github/import', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo }),
+      const result = await githubJson<{ id: string }>('/api/github/import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(selection && branch ? { repo, branch: branch.name, sha: branch.sha, remoteId: selection.repo.id } : { repo }),
       })
-      const data = await response.json() as { id?: string; message?: string }
-      if (!response.ok || !data.id) throw new Error(data.message ?? 'GitHub-Import fehlgeschlagen.')
-      onImport(data.id)
+      onImport(result.id)
     } catch (error) {
       setError(error instanceof Error ? error.message : 'GitHub-Import fehlgeschlagen.')
     } finally { setBusy(false) }
@@ -25,19 +98,55 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
 
   return <section className="panel" aria-labelledby="github-import-heading">
     <h2 id="github-import-heading">GitHub-Repository importieren</h2>
+    <form className="project-form" onSubmit={event => { event.preventDefault(); browse(1, search.trim()) }}>
+      <label htmlFor="github-search">Freigegebene Repositories suchen</label>
+      <input id="github-search" value={search} maxLength={100} onChange={event => setSearch(event.target.value)} />
+      <button className="action">Suchen</button>
+    </form>
+    {catalogError ? <><p role="alert">Repositoryliste konnte nicht geladen werden.</p>
+      <button className="action" onClick={() => browse(query.page)}>Erneut versuchen</button></>
+      : !catalog ? <p role="status">GitHub-Repositories werden geladen …</p>
+      : !catalog.repositories.length ? <p>Keine freigegebenen Repositories gefunden.</p>
+      : <ul className="project-list">{[...catalog.repositories]
+        .sort((a, b) => Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)))
+        .map(item => <li key={item.id}>
+          <button type="button" className="action" disabled={busy}
+            onClick={() => { setRepo(item.slug); select({ repo: item, page: 1 }) }}>{item.slug}</button>
+          <button type="button" className="action" aria-pressed={favorites.includes(item.id)}
+            aria-label={'Favorit: ' + item.slug} onClick={() => favorite(item.id)}>☆</button>
+        </li>)}</ul>}
+    {query.page > 1 && <button className="action" onClick={() => browse(query.page - 1)}>Vorherige Repositories</button>}
+    {catalog?.hasNext && <button className="action" onClick={() => browse(query.page + 1)}>Weitere Repositories</button>}
     <form className="project-form" onSubmit={event => {
       event.preventDefault()
-      if (!busy && repo.trim()) void submit()
+      if (!busy && repo.trim() && (!selection || branch)) void submit()
     }}>
       <label htmlFor="github-import-slug">GitHub-Repository (owner/repository)</label>
-      <input id="github-import-slug" maxLength={100} value={repo} onChange={event => setRepo(event.target.value)} />
-      <button className="action" disabled={busy || !repo.trim()}>{busy ? 'Wird importiert …' : 'Von GitHub importieren'}</button>
+      <input id="github-import-slug" maxLength={100} value={repo} disabled={busy}
+        onChange={event => { setRepo(event.target.value); select() }} />
+      {selection && (branchError ? <><p role="alert">Branches konnten nicht geladen werden.</p>
+        <button type="button" className="action" onClick={() => select({ ...selection })}>Branches erneut laden</button></>
+        : !branches ? <p role="status">Branches werden geladen …</p> : <>
+          <label htmlFor="github-branch">Branch (Standard: {branches.defaultBranch})</label>
+          <select id="github-branch" value={branchName} disabled={busy} onChange={event => setBranchName(event.target.value)}>
+            <option value="">{branches.branches.length ? 'Branch auswählen' : 'Keine Branches verfügbar'}</option>
+            {branches.branches.map(item => <option key={item.name} value={item.name}>{item.name}{item.protected ? ' (geschützt)' : ''}</option>)}
+          </select>
+          {branch && <p>Basis-Commit <code>{branch.sha}</code></p>}
+          {selection.page > 1 && <button type="button" className="action"
+            onClick={() => select({ ...selection, page: selection.page - 1 })}>Vorherige Branches</button>}
+          {branches.hasNext && <button type="button" className="action"
+            onClick={() => select({ ...selection, page: selection.page + 1 })}>Weitere Branches</button>}
+        </>)}
+      <button className="action" disabled={busy || !repo.trim() || Boolean(selection && !branch)}>
+        {busy ? 'Wird importiert …' : 'Von GitHub importieren'}
+      </button>
       {error && <p role="alert">{error}</p>}
     </form>
   </section>
 }
 
-export default function ProjectGitHub({ projectId, workspaceId }: { projectId: string; workspaceId?: string }) {
+export default function ProjectGitHub({ projectId, workspaceId, updateKey, disabled, visible = true }: { projectId: string; workspaceId?: string; updateKey?: string; disabled?: boolean; visible?: boolean }) {
   const [repository, setRepository] = useState<{ slug: string; base: string }>()
   const [writable, setWritable] = useState(false)
   const [branch, setBranch] = useState<Branch>()
@@ -45,9 +154,13 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [pushed, setPushed] = useState<string>()
+  const [reconciled, setReconciled] = useState(false)
+  const [confirmation, setConfirmation] = useState<{ action: 'push' | 'draft'; commit: string; branch: string }>()
   const route = `/api/projects/${projectId}/github`
 
   useEffect(() => {
+    if (!visible) return
     const controller = new AbortController()
 
     async function read() {
@@ -70,19 +183,35 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
 
     void read()
     return () => controller.abort()
-  }, [route, workspaceId, refresh])
+  }, [route, workspaceId, refresh, updateKey, visible])
 
-  async function openPull(commit: string) {
+  async function publish(action: 'push' | 'draft' | 'reconcile', commit: string) {
+    if (disabled || busy || branch?.commit !== commit) return
     setBusy(true)
     setError('')
+    setReconciled(false)
     try {
       const response = await fetch(route + '/' + workspaceId, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, commit, confirmed: true }),
+        body: JSON.stringify({ action, branch: branch.branch, ...(action === 'draft' ? { title } : {}), commit, confirmed: true }),
       })
-      const result = await response.json() as { message?: string }
+      const result = await response.json() as { message?: string; number?: number; sha?: string; code?: string; published?: boolean }
+      if (result.code === 'PUSH_RECOVERY_REQUIRED') {
+        setConfirmation(undefined)
+        setRefresh(value => value + 1)
+      }
       if (!response.ok) throw new Error(result.message ?? 'Pull Request konnte nicht erstellt werden.')
-      setTitle('')
+      if (action === 'reconcile') {
+        setReconciled(true)
+        setPushed(result.published && result.sha === commit ? commit : undefined)
+      }
+      const { number, sha } = result
+      if (action === 'push' && sha === commit) setPushed(commit)
+      if (typeof number === 'number' && Number.isSafeInteger(number) && number > 0 && sha === commit) {
+        setBranch(previous => previous?.commit === commit ? { ...previous, pull: { number, sha } } : previous)
+      }
+      if (action === 'draft') setTitle('')
+      setConfirmation(undefined)
       setRefresh(value => value + 1)
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Pull Request konnte nicht erstellt werden.')
@@ -104,16 +233,32 @@ export default function ProjectGitHub({ projectId, workspaceId }: { projectId: s
         {branch.checks.map((check, index) => <li key={check.name + index}>{check.name} · {check.conclusion ?? check.status}</li>)}
       </ul>}
     </>}
-    {branch && workspaceId && writable && <form className="project-form" onSubmit={event => {
-      event.preventDefault()
-      if (!busy && title.trim()) void openPull(branch.commit)
-    }}>
+    {branch?.pendingPush && workspaceId && writable && <div className="project-form">
+      <p role="status">Der Push für <code>{branch.branch}</code> mit Commit <code>{branch.commit}</code> muss mit GitHub abgeglichen werden.</p>
+      <button type="button" className="action" disabled={disabled || busy}
+        onClick={() => void publish('reconcile', branch.commit)}>Push mit GitHub abgleichen</button>
+    </div>}
+    {reconciled && !pushed && <p role="status">Der bestätigte Commit steht nicht auf dem Zielbranch. Prüfe den Branch vor einem neuen Push.</p>}
+    {branch && !branch.pendingPush && workspaceId && writable && <div className="project-form">
+      <p>Zielbranch <code>{branch.branch}</code> ? PR-Basis <code>{repository.base}</code></p>
+      <p>Commit <code>{branch.commit}</code></p>
+      <button type="button" className="action" disabled={disabled || busy}
+        onClick={() => setConfirmation({ action: 'push', commit: branch.commit, branch: branch.branch })}>Push vorbereiten</button>
+      {pushed === branch.commit && <p role="status">Push bestätigt.</p>}
       <label htmlFor="github-pr-title">Titel des Pull Requests</label>
       <input id="github-pr-title" value={title} onChange={event => setTitle(event.target.value)} maxLength={140} />
-      <button className="action" disabled={busy || !title.trim()}>
-        {branch.commit.slice(0, 12)} pushen und Entwurfs-PR öffnen
-      </button>
-    </form>}
+      <button type="button" className="action" disabled={disabled || busy || !title.trim()}
+        onClick={() => setConfirmation({ action: 'draft', commit: branch.commit, branch: branch.branch })}>Entwurfs-PR vorbereiten</button>
+      {confirmation && <section aria-label="GitHub-Bestätigung">
+        <p>{repository.slug} · {confirmation.branch} · <code>{confirmation.commit}</code></p>
+        <button type="button" className="action" disabled={disabled || busy || confirmation.commit !== branch.commit ||
+          confirmation.branch !== branch.branch || (confirmation.action === 'draft' && !title.trim())}
+          onClick={() => void publish(confirmation.action, confirmation.commit)}>
+          {confirmation.action === 'push' ? 'Push bestätigen' : 'Entwurfs-PR bestätigen'}
+        </button>
+        <button type="button" className="action" disabled={busy} onClick={() => setConfirmation(undefined)}>Abbrechen</button>
+      </section>}
+    </div>}
     {error && <p role="alert">{error}</p>}
   </section>
 }

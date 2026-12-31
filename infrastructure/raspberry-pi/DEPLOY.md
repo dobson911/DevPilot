@@ -288,3 +288,94 @@ devpilot_compose+=(-f infrastructure/docker/compose.chatgpt-plan.yml)
 6. Am **Motorola** DevPilot öffnen und unter **Einstellungen → KI-Anbieter** den Status der ChatGPT-Verbindung prüfen. In einem Testprojekt einen kurzen Codex-Auftrag starten und auf den erfolgreichen Endstatus warten. Die Abo-Nutzung findest du in den [ChatGPT-Nutzungseinstellungen](https://chatgpt.com/settings/usage).
 
 Die Berechtigung lässt sich in den ChatGPT-Einstellungen widerrufen. Wenn das Abo-Limit erreicht ist, schlägt der Auftrag fehl. Für eine neue Anmeldung den SSH-Tunnel erneut öffnen und den Anmeldebefehl wiederholen. [OpenAI-Anleitung zur Abo-Nutzung](https://developers.openai.com/siwc/token-sharing-open-source)
+
+## 2.0 mit gepinntem Checkout warten
+
+**Auf dem Raspberry Pi** den freigegebenen vollständigen Git-Commit aus den Release-Notizen einsetzen. Der Preflight liest Host-, Git- und Docker-Status.
+
+```bash
+bash infrastructure/raspberry-pi/preflight.sh \
+  "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_DATA_DIR" "$DEVPILOT_PUBLIC_ORIGIN" update
+```
+
+Der Preflight vergleicht den sauberen Git-Checkout und prüft ARM64, Rootless Docker, Tailscale, freien Speicher und Inodes. Ein gebautes OCI-Artefakt separat gegen seinen freigegebenen Image-Digest prüfen. Die Git-SHA bestätigt den Quellstand. Für eine Freigabe mit Offline-Images zusätzlich das Archiv und seine Image-IDs erfassen. Die beiden folgenden Beispiel-Image-Tags beim Build vergeben und für den Zielstack in einem eigenen Compose-Override eintragen. Dazu gehören auch die tatsächlich aktivierten Gateway- und Projekt-Runtime-Images.
+
+**Pi, auf dem ARM64-Buildhost im sauberen Release-Checkout ausführen.**
+
+```bash
+bash infrastructure/raspberry-pi/release-artifact.sh create \
+  "$HOME/devpilot-2.0-artifact" "$DEVPILOT_RELEASE_COMMIT" \
+  devpilot-release-backend:2.0.0 devpilot-release-frontend:2.0.0
+```
+
+Den ausgegebenen Manifest-SHA256 zusammen mit dem vollständigen Git-Commit in den Freigabenotizen festhalten. Den erwarteten Hash auf dem Zielgerät aus diesen Notizen übernehmen.
+
+**Pi, vor der Aktivierung auf dem Zielgerät ausführen.**
+
+```bash
+bash infrastructure/raspberry-pi/release-artifact.sh verify \
+  "$HOME/devpilot-2.0-artifact" "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_RELEASE_MANIFEST_SHA256"
+
+docker image load -i "$HOME/devpilot-2.0-artifact/images.tar.gz"
+
+bash infrastructure/raspberry-pi/release-artifact.sh installed \
+  "$HOME/devpilot-2.0-artifact" "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_RELEASE_MANIFEST_SHA256"
+```
+
+Für den Start das Rendern mit `docker compose config --images` prüfen. Die protokollierten Image-Tags verwenden und beim Start `--no-build --pull never` setzen. Die bisherige Compose-Dateiliste und ihre Image-Tags vor dem Wechsel für den Rollback sichern.
+
+1. **Pi:** Aktuellen Commit, Compose-Projektnamen, verwendete Overlays und Image-IDs mit `docker compose images` festhalten. Den neuen Stand in einem separaten Checkout vorbereiten und bauen. Bei einem Wiederholungsversuch den bereits geprüften Checkout und dieselben Overlays verwenden.
+2. **DevPilot:** Neue Aufträge während der Wartung vermeiden. Aktive und wartende Läufe im Dashboard prüfen. Beendigung verifizieren, bevor der Stack gestoppt wird.
+3. **Pi:** Den Zielstack mit seinen bisherigen Compose-Argumenten stoppen. Daten und externen Credential-Vault separat sichern und die Archive prüfen. Erst danach den neuen Stack mit dem vorherigen Compose-Projektnamen und den vorgesehenen Hostpfaden starten.
+4. **Pi:** `curl -fsS http://127.0.0.1:7180/api/health` und `docker compose ps` ausführen. Auf dem **Motorola** die konfigurierte private HTTPS-Adresse ueber Tailscale öffnen, anmelden und Projektliste sowie Session prüfen.
+5. Scheitert der Healthcheck, den neuen Stack stoppen. Bei einer inkompatiblen Datenmigration die vorherige Version mit einem separat wiederhergestellten Sicherungsstand starten. Status und Daten am Motorola erneut verifizieren. Fehlerhaften Datenstand zur Diagnose behalten.
+
+**Windows PowerShell** für den lokalen Notfallweg:
+
+```powershell
+ssh christoph@100.66.201.99
+```
+
+**Pi**, falls der Zugriff ueber das Smartphone ausfällt:
+
+```bash
+systemctl --user status devpilot.service
+tailscale serve status
+curl -fsS http://127.0.0.1:7180/api/health
+```
+
+### Deinstallation mit Datenerhalt planen
+
+**Pi:**
+
+```bash
+bash infrastructure/raspberry-pi/preflight.sh \
+  "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_DATA_DIR" "$DEVPILOT_PUBLIC_ORIGIN" uninstall
+```
+
+Zum tatsächlichen Stoppen dieselben Compose-Overlays wie beim Start verwenden. Tailscale Serve ausschließlich für die zum Stack gehörende Route abschalten. Daten, Schlüssel und Sicherungen bleiben erhalten.
+
+### Verschlüsselte Sicherung und isolierter Restore
+
+**Pi:** `age`, GNU tar und Python 3 werden benötigt. Die private age-Identität auf einem getrennten Medium aufbewahren. Auf dem Pi genügt die Datei mit dem öffentlichen Empfänger. Das DevPilot-Vault-Verzeichnis und den zugehörigen Vault-Schlüssel getrennt von den Projektdaten verwahren.
+
+```bash
+age-keygen -o /pfad/zum/getrennten/medium/devpilot-backup.key
+age-keygen -y /pfad/zum/getrennten/medium/devpilot-backup.key > /pfad/zum/devpilot-backup.recipient
+```
+
+**Pi, während eines Wartungsfensters:** Aufträge drainieren und den betroffenen Stack mit seiner Compose-Konfiguration stoppen. Die Sicherung liest den gesamten Datenbaum inklusive SQLite und nicht committeter Projektdateien. Ein laufender Stack ist kein konsistenter Sicherungspunkt. Liegt der Credential-Vault extern, separat mit demselben Verfahren sichern.
+
+```bash
+bash infrastructure/raspberry-pi/data-backup.sh backup \
+  "$DEVPILOT_DATA_DIR" /pfad/zum/backup/devpilot.tar.gz.age /pfad/zum/devpilot-backup.recipient
+
+bash infrastructure/raspberry-pi/data-backup.sh verify \
+  /pfad/zum/backup/devpilot.tar.gz.age /pfad/zum/getrennten/medium/devpilot-backup.key
+
+time bash infrastructure/raspberry-pi/data-backup.sh restore \
+  /pfad/zum/backup/devpilot.tar.gz.age /pfad/zum/neuen/devpilot-restore \
+  /pfad/zum/getrennten/medium/devpilot-backup.key
+```
+
+Restore nur mit einem vertrauenswürdigen Archiv in ein neues Ziel ausführen. Bei Rootless Docker danach die gemappte Projekt-UID und den Schreibzugriff auf Testdateien prüfen. Den Restore als separaten Stack starten und Projektliste, Session und eine vorher nicht committete Datei vergleichen. Für RPO den Zeitpunkt der letzten verifizierten Sicherung erfassen. Für RTO von Beginn des Restores bis zur erfolgreichen Anmeldung und Projektprüfung messen. Backups werden in 2.0 manuell vor Updates und nach wichtigen Änderungen erstellt. Als Aufbewahrungsregel die letzten drei verifizierten Sicherungen behalten und die Sicherung vor einem Update bis zur Entscheidung über den Rollback zusätzlich aufbewahren. Alte Archive erst nach einer erfolgreichen Prüfung der verbleibenden Archive manuell entfernen. DevPilot richtet keinen automatischen Zeitplan ein und löscht keine vorhandenen Sicherungen.

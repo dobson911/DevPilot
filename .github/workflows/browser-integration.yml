@@ -7,12 +7,22 @@ on:
       - '.github/workflows/browser-integration.yml'
       - 'apps/**'
       - 'package-lock.json'
+      - 'package.json'
+      - 'scripts/check-foundation.mjs'
       - 'scripts/check-browser.mjs'
       - 'scripts/check-chat-sessions.mjs'
       - 'scripts/check-notifications.mjs'
       - 'scripts/check-dynamic-preview.mjs'
       - 'scripts/check-deployments.mjs'
       - 'scripts/check-github-projects.mjs'
+      - 'scripts/check-github-issues.mjs'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/browser-integration.yml'
+      - 'apps/**'
+      - 'package*.json'
+      - 'scripts/check-*.mjs'
   workflow_dispatch:
 
 permissions:
@@ -28,12 +38,15 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run build
+      - run: node scripts/check-foundation.mjs
       - run: node scripts/check-chat-sessions.mjs
       - run: node scripts/check-notifications.mjs
       - run: node scripts/check-dynamic-preview.mjs
       - run: node scripts/check-deployments.mjs
       - run: node scripts/check-github-projects.mjs
+      - run: node scripts/check-github-issues.mjs
       - run: npm run lint --workspace frontend
       - run: npm install --no-save --package-lock=false playwright@1.66.1
       - run: npx playwright install --with-deps chromium

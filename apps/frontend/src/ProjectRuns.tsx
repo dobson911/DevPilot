@@ -1,3 +1,5 @@
+import RunRecovery from './RunRecovery'
+import RunApprovals from './RunApprovals'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { runStatusLabels } from './runStatusLabels'
 import ProjectChecks from './ProjectChecks'
@@ -14,6 +16,8 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [connection, setConnection] = useState('Verbindung wird aufgebaut …')
   const cursor = useRef(0)
+  const currentStatus = useRef(run.status)
+  useEffect(() => { currentStatus.current = run.status }, [run.status])
   const [cancel, setCancel] = useState('')
 
   useEffect(() => {
@@ -38,7 +42,13 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
         if (event.sequence <= cursor.current) return
         cursor.current = event.sequence
         setEvents(previous => [...previous.slice(-249), event])
-        if (event.type === 'status') onStatus(run.id, event.message)
+        if (event.type === 'status' && event.message !== currentStatus.current) {
+          const isActive = currentStatus.current === 'queued' || currentStatus.current === 'running'
+          // Replayed events must not move an already finished run back to an active state.
+          if (!isActive && (event.message === 'queued' || event.message === 'running')) return
+          currentStatus.current = event.message
+          onStatus(run.id, event.message)
+        }
       }
       socket.onclose = () => {
         if (stopped) return
@@ -56,7 +66,7 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
     }
   }, [projectId, run.id, onStatus])
 
-  const status = events.findLast(event => event.type === 'status')?.message ?? run.status
+  const status = run.status
   async function cancelRun() {
     setCancel('Abbruch angefordert …')
     try {
@@ -87,12 +97,27 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
   )
 }
 
-export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace }: {
+export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace, dirty, codeContext, clearContext, visible }: {
   projectId: string; initialRunId?: string; initialSessionId?: string; onWorkspace(id?: string): void
+  dirty?: boolean; codeContext?: string; clearContext?(): void; visible: boolean
 }) {
   const [run, setRun] = useState<Run | null>(null)
-  const [agents, setAgents] = useState<{ id: string }[]>([])
+  const [agents, setAgents] = useState<{ id: string; workModes?: boolean }[]>([])
   const [agentId, setAgentId] = useState('')
+  const [planConnected, setPlanConnected] = useState<boolean>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch('/api/credentials', { signal: controller.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) return
+      const status = await response.json() as { chatgptPlan?: { connected?: boolean } }
+      if (!controller.signal.aborted) setPlanConnected(status.chatgptPlan?.connected)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [])
+  const [mode, setMode] = useState('ask')
+  const [confirmed, setConfirmed] = useState(false)
+  const hasModes = agents.some(agent => agent.id === agentId && agent.workModes)
+  const writes = mode !== 'ask' && mode !== 'plan'
   const [prompt, setPrompt] = useState('')
   const [session, setSession] = useState<ChatSession | null | undefined>(undefined)
   const [promptSession, setPromptSession] = useState<string>()
@@ -103,7 +128,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   const refreshChat = useCallback(() => setChatRevision(previous => previous + 1), [])
   const updateRun = useCallback((runId: string, status: string) => {
     setRun(previous => previous?.id === runId ? { ...previous, status } : previous)
-    if (status !== 'queued') refreshChat()
+    if (status !== 'queued' && status !== 'running') refreshChat()
   }, [refreshChat])
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
@@ -156,6 +181,16 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
 
   async function start(kind: 'agent' | 'demo' | 'build' | 'test' | 'lint') {
     if (pending.current || (kind === 'agent' && (session === undefined || session?.archivedAt))) return
+    if (kind === 'agent' && dirty) {
+      setError('Speichere oder verwirf deine Dateientwürfe vor dem Agentenstart.')
+      return
+    }
+    const agentPrompt = codeContext ? draft + '\n\nAusgewählter Code-Kontext:\n' + codeContext : draft
+    if (kind === 'agent' && agentPrompt.length > 16000) {
+      setError('Aufgabe und Code-Kontext dürfen zusammen maximal 16.000 Zeichen enthalten.')
+      return
+    }
+    if (kind === 'agent') setConfirmed(false)
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -167,7 +202,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
         signal: controller.signal,
         ...(kind === 'agent' ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId, prompt: draft, enqueue: true, ...(conversation ? { conversationId: conversation } : {}) }),
+          body: JSON.stringify({ agentId, prompt: agentPrompt, enqueue: true, ...(hasModes ? { mode, confirmed } : {}), ...(conversation ? { conversationId: conversation } : {}) }),
         } : kind !== 'demo' && conversation ? {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ conversationId: conversation,
@@ -213,27 +248,55 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
           <select id="agent-model" value={agentId} onChange={event => setAgentId(event.target.value)} required>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === 'codex' ? 'Codex' : agent.id === 'claude' ? 'Claude Code' : agent.id}</option>)}
           </select>
+          {hasModes && <>
+            <label htmlFor="agent-mode">Arbeitsmodus</label>
+            <select id="agent-mode" value={mode} onChange={event => {
+              setMode(event.target.value)
+              setConfirmed(false)
+            }}>
+              <option value="ask">Fragen (nur lesen)</option>
+              <option value="plan">Planen (nur lesen)</option>
+              <option value="develop">Entwickeln</option>
+              <option value="repair">Reparieren</option>
+              <option value="review">Review</option>
+            </select>
+            {writes && <label><input type="checkbox" checked={confirmed}
+              onChange={event => setConfirmed(event.target.checked)} /> Schreibzugriff für diesen Lauf erlauben</label>}
+            {planConnected === false && <p>ChatGPT-Abo nicht verbunden. <a href="#/einstellungen">Verbindung einrichten</a></p>}
+            {planConnected === true && <p>Eine ChatGPT-Abo-Verbindung ist gespeichert.</p>}
+            <p>Restkontingent unbekannt. Das gemeldete Thread-Modell und die Token-Anzahl erscheinen in der Live-Ausgabe.</p>
+          </>}
+          {codeContext && <details open>
+            <summary>Code-Kontext für diesen Lauf</summary>
+            <pre className="text-preview">{codeContext}</pre>
+            <button type="button" className="action" onClick={clearContext}>Kontext entfernen</button>
+          </details>}
           <label htmlFor="agent-prompt">Aufgabe</label>
           <textarea id="agent-prompt" rows={4} maxLength={16000}
             value={draft} onChange={event => {
               setPromptSession(conversation)
               setPrompt(event.target.value)
             }} disabled={Boolean(session?.archivedAt)} required />
-          <button type="submit" className="action" disabled={busy || session === undefined || Boolean(session?.archivedAt) || !draft.trim()}>Agent starten</button>
+          <button type="submit" className="action" disabled={busy || session === undefined || Boolean(session?.archivedAt) || !draft.trim() || (hasModes && writes && !confirmed)}>Agent starten</button>
         </form>
       ) : !busy && <p>Es ist noch kein KI-Agent eingerichtet.</p>}
+      {run?.status === 'running' && !run.checkName &&
+        <RunApprovals key={run.id} projectId={projectId} runId={run.id} />}
       <button type="button" className="action" disabled={busy || run?.status === 'running'} onClick={() => start('demo')}>Testlauf starten</button>
       <ProjectChecks projectId={projectId} busy={busy || run?.status === 'running'} onStart={start} />
       {error && <p role="alert">{error}</p>}
-      {run && (run.status === 'running' || !run.conversationId || run.conversationId === conversation) && (
+      {run && (run.status === 'running' || run.status === 'recovery_required' || !run.conversationId || run.conversationId === conversation) && (
         <section aria-label="Projektlauf">
           <h3>{run.status === 'running' ? 'Aktiver Projektlauf' : 'Letzter Lauf'}{run.checkName ? ' · ' + run.checkName : ''}</h3>
           {run.conversationId && run.conversationId !== conversation && <p>Der Agent arbeitet in einer anderen Chat-Session.</p>}
-          <RunOutput key={run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onStatus={updateRun} />
+          <RunOutput key={'output:' + run.id} projectId={projectId} run={run} showEvents={!run.conversationId || run.conversationId === conversation} onStatus={updateRun} />
+          {run.status === 'recovery_required' && <RunRecovery key={'recovery:' + run.id} projectId={projectId} runId={run.id}
+            onResolved={() => updateRun(run.id, 'interrupted')} />}
           {run.status === 'interrupted' && run.conversationId && <button className="action" type="button"
             onClick={() => void readRetryDraft(run.id)}>Unterbrochenen Auftrag als Entwurf laden</button>}
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
-          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId} />}
+          {run.conversationId && run.status !== 'running' && run.status !== 'queued' && run.status !== 'recovery_required' && <RunReview key={'review:' + run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
+            dirty={dirty} visible={visible} verify={!busy && conversation === run.conversationId && !run.checkName ? () => { void start('test') } : undefined} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

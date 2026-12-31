@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react'
+import AppUpdates from './AppUpdates'
 import SystemStatus from './SystemStatus'
 import ProjectNotifications from './ProjectNotifications'
+import ConnectionDiagnostics from './ConnectionDiagnostics'
 import ProviderSettings from './ProviderSettings'
 import Projects from './Projects'
 import RecentRuns from './RecentRuns'
+import Sessions from './Sessions'
+import { projectTab } from './project-navigation'
 import './App.css'
 
 const pages = [
-  { path: '#/', title: 'Dashboard', icon: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z' },
+  { path: '#/', title: 'Start', icon: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z' },
   { path: '#/projekte', title: 'Projekte', icon: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
+  { path: '#/sessions', title: 'Sessions', icon: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h6' },
   { path: '#/einstellungen', title: 'Einstellungen', icon: 'M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6' },
 ] as const
 
@@ -16,7 +21,9 @@ function currentPage() {
   const [hash, query] = window.location.hash.split('?', 2)
   const detail = /^#\/projekte\/([a-zA-Z0-9-]+)(?:\/laeufe\/([a-zA-Z0-9-]+))?$/.exec(hash)
   const page = pages.find(({ path }) => path === (detail ? '#/projekte' : hash)) ?? pages[0]
-  return { ...page, projectId: detail?.[1] ?? null, runId: detail?.[2], sessionId: new URLSearchParams(query).get('session') ?? undefined }
+  const params = new URLSearchParams(query)
+  return { ...page, projectId: detail?.[1] ?? null, runId: detail?.[2],
+    sessionId: params.get('session') ?? undefined, tab: detail?.[2] ? 'arbeit' as const : projectTab(params.get('tab')) }
 }
 
 function Dashboard() {
@@ -35,6 +42,7 @@ function Dashboard() {
 
 function App() {
   const [page, setPage] = useState(currentPage)
+  const [dirty, setDirty] = useState(false)
 
   useEffect(() => {
     function onNavigate() {
@@ -71,9 +79,11 @@ function App() {
       </nav>
       <main id="main-content" tabIndex={-1}>
         <h1>{page.title}</h1>
+        <AppUpdates dirty={dirty} />
         {page.path === '#/' && <Dashboard />}
-        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} />}
-        {page.path === '#/einstellungen' && <><ProviderSettings /><ProjectNotifications /></>}
+        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} tab={page.tab} onDirtyChange={setDirty} />}
+        {page.path === '#/sessions' && <Sessions />}
+        {page.path === '#/einstellungen' && <><section className="panel"><h2>App installieren</h2><p>Auf Android in Chrome das Menü öffnen und App installieren oder Zum Startbildschirm hinzufügen wählen.</p></section><ConnectionDiagnostics /><ProviderSettings /><ProjectNotifications /></>}
       </main>
     </div>
   )
