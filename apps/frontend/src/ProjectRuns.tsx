@@ -89,9 +89,9 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
   )
 }
 
-export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace, dirty, codeContext, clearContext }: {
+export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace, dirty, codeContext, clearContext, visible }: {
   projectId: string; initialRunId?: string; initialSessionId?: string; onWorkspace(id?: string): void
-  dirty?: boolean; codeContext?: string; clearContext?(): void
+  dirty?: boolean; codeContext?: string; clearContext?(): void; visible: boolean
 }) {
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string; workModes?: boolean }[]>([])
@@ -288,7 +288,7 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
             onClick={() => void readRetryDraft(run.id)}>Unterbrochenen Auftrag als Entwurf laden</button>}
           {run.sourceRunId && <a className="action" href={`#/projekte/${projectId}/laeufe/${run.sourceRunId}${run.sourceSessionId ? '?session=' + run.sourceSessionId : ''}`}>Zum Agentenlauf</a>}
           {run.conversationId && run.status !== 'running' && run.status !== 'queued' && run.status !== 'recovery_required' && <RunReview key={run.id} projectId={projectId} workspaceId={run.workspaceId ?? projectId} runId={run.id} sessionId={run.conversationId}
-            dirty={dirty} verify={!busy && conversation === run.conversationId && !run.checkName ? () => { void start('test') } : undefined} />}
+            dirty={dirty} visible={visible} verify={!busy && conversation === run.conversationId && !run.checkName ? () => { void start('test') } : undefined} />}
         </section>
       )}
       {!run && !busy && !error && <p>Es gibt noch keinen Lauf.</p>}

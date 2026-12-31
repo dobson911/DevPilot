@@ -146,7 +146,7 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
   </section>
 }
 
-export default function ProjectGitHub({ projectId, workspaceId, updateKey, disabled }: { projectId: string; workspaceId?: string; updateKey?: string; disabled?: boolean }) {
+export default function ProjectGitHub({ projectId, workspaceId, updateKey, disabled, visible = true }: { projectId: string; workspaceId?: string; updateKey?: string; disabled?: boolean; visible?: boolean }) {
   const [repository, setRepository] = useState<{ slug: string; base: string }>()
   const [writable, setWritable] = useState(false)
   const [branch, setBranch] = useState<Branch>()
@@ -159,6 +159,7 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
   const route = `/api/projects/${projectId}/github`
 
   useEffect(() => {
+    if (!visible) return
     const controller = new AbortController()
 
     async function read() {
@@ -181,7 +182,7 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
 
     void read()
     return () => controller.abort()
-  }, [route, workspaceId, refresh, updateKey])
+  }, [route, workspaceId, refresh, updateKey, visible])
 
   async function publish(action: 'push' | 'draft', commit: string) {
     if (disabled || busy || branch?.commit !== commit) return

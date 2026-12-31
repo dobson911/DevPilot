@@ -171,7 +171,7 @@ export default function Projects({ projectId, runId, sessionId, tab, onDirtyChan
             </nav>
           </details>
           <div hidden={tab !== 'arbeit'}>
-            <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId}
+            <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId} visible={tab === 'arbeit'}
               initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} dirty={dirtyPaths.size > 0}
               codeContext={codeContext?.workspace === workingProject ? codeContext?.text : undefined}
               clearContext={() => setCodeContext(undefined)} />

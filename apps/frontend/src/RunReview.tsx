@@ -5,7 +5,7 @@ import { runStatusLabels } from './runStatusLabels'
 
 type Change = { path: string; previouslyChanged: boolean; before?: string; after?: string; fingerprint?: string }
 
-export default function RunReview({ projectId, workspaceId, runId, sessionId, dirty, verify }: { projectId: string; workspaceId: string; runId: string; sessionId: string; dirty?: boolean; verify?(): void }) {
+export default function RunReview({ projectId, workspaceId, runId, sessionId, dirty, verify, visible }: { projectId: string; workspaceId: string; runId: string; sessionId: string; dirty?: boolean; verify?(): void; visible: boolean }) {
   const [review, setReview] = useState<Change[] | null>()
   const [verifications, setVerifications] = useState<{ id: string; name: string; status: string }[]>([])
   const [selected, setSelected] = useState<string[]>([])
@@ -148,7 +148,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
         <button className="action" disabled={busy || dirty || !message.trim()}>Auswahl committen</button>
       </form>}
       {workspaceId !== projectId && <ProjectGitHub projectId={projectId} workspaceId={workspaceId}
-        updateKey={commitSha} disabled={dirty || busy} />}
+        updateKey={commitSha} disabled={dirty || busy} visible={visible} />}
     </section>
   )
 }
