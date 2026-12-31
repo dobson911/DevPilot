@@ -8,11 +8,11 @@ Abgleich für #50 und PR #69. Anwendungskandidat `575cf37`, Abnahmeprotokoll und
 | --- | --- | --- |
 | ARCH | 4/10 | 8/10 |
 | COD | 6/10 | 8/10 |
-| GH | 4/10 | 8/10 |
+| GH | 5/10 | 8/10 |
 | MOB | 2/10 | 8/10 |
 | FUNC | 5/10 | 8/10 |
 | AUTO | 4/10 | 8/10 |
-| ERR | 2/10 | 8/10 |
+| ERR | 3/10 | 8/10 |
 | OPS | 3/10 | 8/10 |
 | EXT | 3/10 | 8/10 |
 
@@ -54,14 +54,14 @@ Vollständige Capability-/Quota-Matrix und lückenlosen Ereignis-Replay beim Net
 
 Live-Test mit begrenztem Repository-Token, `check-github-issues.mjs`, privater Touch-Issue- und Draft-PR-Ablauf.
 
-Repo-Umbenennung und Rechtewechsel, leere/offline/stale Repos, geschützte Branches, Non-Fast-Forward und vollständige Fehler-/Token-Matrix nachweisen. Der parallele Same-SHA-Push deckt einen Teil von GH-06 ab.
+Repo-Umbenennung und Rechtewechsel, leere/offline/stale Repos und vollständige Fehler-/Token-Matrix nachweisen. Live-Review, Git-Fixture für Branchschutz und Divergenz sowie Browser-Bestätigung decken GH-06 ab.
 
 - [x] QA-GH-01 · P0 – Eigene GitHub-App oder begründet minimaler bestehender Token, benannte Repo-Berechtigungen geprüft.
 - [ ] QA-GH-02 · P0 – Repos paginiert, Suche, Favoriten, public/private, Repo-Rename und Rechtewechsel korrekt.
 - [ ] QA-GH-03 · P0 – Branch-/Default-Branch-Auswahl, Remote-SHA, leerer Repo-/Offline-/Stale-Zustand korrekt.
 - [x] QA-GH-04 · P0 – Issue-Liste, Create, Edit, Close/Reopen, Kommentare, Labels; PRs nicht fälschlich als Issues anzeigen.
 - [x] QA-GH-05 · P0 – Issue → Codex übernimmt Repo, Issue, Basis-SHA und bestätigten Workspace genau einmal.
-- [ ] QA-GH-06 · P0 – Git-Status/Stage/Diff/Commit/Push getrennt, protected branch und non-fast-forward sicher.
+- [x] QA-GH-06 · P0 – Git-Status/Stage/Diff/Commit/Push getrennt, protected branch und non-fast-forward sicher.
 - [ ] QA-GH-07 · P0 – Kein Token im Workspace, Logs, Git-URL, Browser oder Testfixture; Rate-Limit/403/429-Handling.
 - [x] QA-GH-08 · P0 – Vorhandener Draft-PR-/CI-Workflow und GitHub-Link ohne Regression, Push/PR getrennte bestätigte Aktionen.
 - [ ] QA-GH-09 · P1 – PR-Liste, Detail, Review- und Check-Status, sichere Konfliktassistenz, optional Remote-Repo-Erstellung mit engster Berechtigung.
@@ -122,13 +122,13 @@ Kontext und Ausschluss von Geheimdateien, projektbezogene Testprofilvorschläge,
 
 Dateikonflikt in der Browser-Suite und verschlüsselter Pi-Restore mit Session und uncommitteter Datei.
 
-Fehlermatrix für Auth/Timeout/429, Git-Divergenz und Crash während Push ergänzen. Der erzwungene Worker-Ausfall deckt nur einen Teil von ERR-05 ab.
+Die kombinierte Fehlermatrix für Auth, Timeout, 429 und Git-Arbeitsbaum bleibt offen. Der frühere Worker-Ausfall und der isolierte Prozessabbruch beim Push belegen zusammen ERR-05.
 
 - [ ] QA-ERR-01 · P0 – Normalisierte Fehlercodes + kurze deutsche Meldung + nächste Handlung + Request-ID; redigierte Diagnose.
 - [ ] QA-ERR-02 · P0 – Echte Tests: OpenAI/GitHub Auth abgelaufen, denied, offline, timeout, 429/Limit; außer erlaubten Retries keine blinden Wiederholungen.
 - [ ] QA-ERR-03 · P0 – Git-Konflikt, dirty worktree, Branch-Divergenz, stale head; keine destructive Auto-Lösung.
 - [x] QA-ERR-04 · P0 – Dateiversionskonflikt 409, Vergleich oder bewusst Reload, kein Überschreiben.
-- [ ] QA-ERR-05 · P0 – Pi-Prozesscrash bei Turn/Job/Push: Ergebnis unbekannt sichtbar als recovery_required, Reconcile statt Replay.
+- [x] QA-ERR-05 · P0 – Pi-Prozesscrash bei Turn/Job/Push: Ergebnis unbekannt sichtbar als recovery_required, Reconcile statt Replay.
 - [ ] QA-ERR-06 · P0 – Fehler in Tests/Preview/Deployment zeigen Exit-Code, redigierte Logs, Reparatur-/Stop-/Rollback-Option.
 - [ ] QA-ERR-07 · P0 – Sicherheitsblock, voller Speicher, fehlende ARM64-/cgroup-Voraussetzungen führen zu konkreter Diagnose und sicherem Halt.
 - [x] QA-ERR-08 · P0 – Wiederherstellung aus Testbackup inkl. uncommitted Änderungen und Session-Metadaten belegt.
@@ -180,7 +180,7 @@ Laufzeitvalidierung und Versionierung der Schnittstellen, Provider-Kompatibilit�
 | W20-01/02 | ARM64-Preflight, privater QR und Anbieterpfad belegt. Installationsabbruch/Resume und vollständigen Negativtest ergänzen. |
 | W20-03 | Verbindungsdiagnose belegt. DNS-, TLS-, Auth-, Speicher- und Dienstfehler samt Redaction vollständig prüfen. |
 | W20-04 | Verschlüsselter Restore, Session/Worktree und RTO belegt. Falscher Schlüssel, abgeschnittenes Archiv und vorhandenes Restore-Ziel wurden abgewiesen. Speichermangel und RPO-Zuordnung ergänzen. |
-| W20-05 | Update, isolierter Rollback, früherer Pi-Reboot und Dry-run-Uninstall belegt. Fehler beim Start eines isolierten Kandidaten und Wiederanlauf des alten Backends aus einer separaten Sicherung geprüft. Health-Fehler nach einem gestarteten Update bleiben separat offen. |
+| W20-05 | Update, isolierter Rollback, früherer Pi-Reboot und Dry-run-Uninstall belegt. Fehler beim Start eines isolierten Kandidaten und Wiederanlauf des alten Backends aus einer separaten Sicherung geprüft. Ein gestarteter, aber ungesunder Kandidat wurde ebenfalls isoliert geprüft und zurückgenommen. |
 
 Die formale Freigabe erfordert alle Pflichtnachweise, eine Nutzerwertung von mindestens 4/5 und die separate Eigentümerfreigabe. Status bleibt offen.
 
@@ -207,3 +207,11 @@ Der Eigentümer hat für die funktionale Nachprüfung Chromium mit mobilem Viewp
 Ein langer Git-Wert verursachte horizontalen Überlauf und verdrängte die Navigation aus dem sichtbaren Bereich. `6f3c7e3` korrigiert den Zeilenumbruch. Der Browser-Test mit langem Branchnamen und SHA sowie die Live-Nachprüfung bei 360 und 390 px sind grün. [Browser-CI 52977212234](https://github.com/dobson911/DevPilot/actions/runs/52977212234).
 
 Das aktualisierte Linux-ARM64-Artefakt für `6f3c7e3dec6580db3a5b3a7be1b7b2a4eea5a83b` wurde exportiert. Manifest, Archiv und installierte Image-IDs stimmen überein. Manifest-SHA256 `60f8b3c74d94ff653e8f7af534eba4c1af7c7441fa6573bb35ca295dea3c02fe`.
+
+## GitHub-Push-Recovery und Health-Rollback
+
+- `53c164a` speichert den bestätigten Push vor dem Remote-Schreibzugriff in SQLite. Nach einer Unterbrechung zeigt der Review den Abgleich an. Der Abgleich liest den Zielbranch, ohne den Push zu wiederholen. Push und Entwurfs-PR bleiben bis zum Abgleich gesperrt. Ist GitHub nicht erreichbar, bleibt der Eintrag für einen weiteren Abgleich erhalten.
+- `check-github-projects.mjs` prüft HTTP 401, 403 und 429 ohne Start eines Git-Schreibbefehls. Die Fixture prüft geschützte und divergente Branches, fehlende Antwort nach einer angenommenen Remote-Änderung und einen tatsächlich beendeten Testprozess am Beginn des Pushs. Windows und Raspberry Pi ARM64 bestanden. Der Browser-Test prüft Wiederaufnahme und Abgleich nach Neuladen.
+- Ein zusätzliches isoliertes Bare-Repository auf dem Pi verweigerte einen Non-Fast-Forward und einen durch einen Server-Hook geschützten Branch. Beide Ziel-SHAs blieben erhalten.
+- Ein isolierter Kandidat auf dem Pi startete und antwortete auf seiner Testadresse. Der reguläre Health-Check erreichte ihn absichtlich nicht und meldete `unhealthy`. Anschließend wurde der frühere Backend-Stand mit einer separat wiederhergestellten Sicherung gestartet. Anmeldung und Projektliste waren erreichbar. Der Vergleichsstack blieb verfügbar.
+- Diese Nachweise schließen einzelne Punkte in #50. Die übrigen Pflichtnachweise und die separate Freigabe bleiben offen.
