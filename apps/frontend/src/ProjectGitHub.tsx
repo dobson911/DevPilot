@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-type Branch = { branch: string; commit: string; pull: { number: number; sha: string } | null;
+type Branch = { branch: string; commit: string; pendingPush?: boolean; pull: { number: number; sha: string } | null;
   checks: { name: string; status: string; conclusion: string | null }[] }
 
 type RepositoryOption = { id: number; slug: string; defaultBranch: string; private: boolean }
@@ -155,6 +155,7 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [pushed, setPushed] = useState<string>()
+  const [reconciled, setReconciled] = useState(false)
   const [confirmation, setConfirmation] = useState<{ action: 'push' | 'draft'; commit: string; branch: string }>()
   const route = `/api/projects/${projectId}/github`
 
@@ -184,17 +185,26 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
     return () => controller.abort()
   }, [route, workspaceId, refresh, updateKey, visible])
 
-  async function publish(action: 'push' | 'draft', commit: string) {
+  async function publish(action: 'push' | 'draft' | 'reconcile', commit: string) {
     if (disabled || busy || branch?.commit !== commit) return
     setBusy(true)
     setError('')
+    setReconciled(false)
     try {
       const response = await fetch(route + '/' + workspaceId, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, branch: branch.branch, ...(action === 'draft' ? { title } : {}), commit, confirmed: true }),
       })
-      const result = await response.json() as { message?: string; number?: number; sha?: string }
+      const result = await response.json() as { message?: string; number?: number; sha?: string; code?: string; published?: boolean }
+      if (result.code === 'PUSH_RECOVERY_REQUIRED') {
+        setConfirmation(undefined)
+        setRefresh(value => value + 1)
+      }
       if (!response.ok) throw new Error(result.message ?? 'Pull Request konnte nicht erstellt werden.')
+      if (action === 'reconcile') {
+        setReconciled(true)
+        setPushed(result.published && result.sha === commit ? commit : undefined)
+      }
       const { number, sha } = result
       if (action === 'push' && sha === commit) setPushed(commit)
       if (typeof number === 'number' && Number.isSafeInteger(number) && number > 0 && sha === commit) {
@@ -223,7 +233,13 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
         {branch.checks.map((check, index) => <li key={check.name + index}>{check.name} · {check.conclusion ?? check.status}</li>)}
       </ul>}
     </>}
-    {branch && workspaceId && writable && <div className="project-form">
+    {branch?.pendingPush && workspaceId && writable && <div className="project-form">
+      <p role="status">Der Push für <code>{branch.branch}</code> mit Commit <code>{branch.commit}</code> muss mit GitHub abgeglichen werden.</p>
+      <button type="button" className="action" disabled={disabled || busy}
+        onClick={() => void publish('reconcile', branch.commit)}>Push mit GitHub abgleichen</button>
+    </div>}
+    {reconciled && !pushed && <p role="status">Der bestätigte Commit steht nicht auf dem Zielbranch. Prüfe den Branch vor einem neuen Push.</p>}
+    {branch && !branch.pendingPush && workspaceId && writable && <div className="project-form">
       <p>Zielbranch <code>{branch.branch}</code> ? PR-Basis <code>{repository.base}</code></p>
       <p>Commit <code>{branch.commit}</code></p>
       <button type="button" className="action" disabled={disabled || busy}

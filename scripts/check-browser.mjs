@@ -211,9 +211,21 @@ try {
   await page.route('**/api/projects/' + id + '/github', route => route.fulfill({ json: {
     repository: { slug: 'fixture/private', base: 'main' }, writable: true,
   } }))
-  await page.route('**/api/projects/' + id + '/github/' + reviewWorkspace, route => route.fulfill({ json: {
-    branch: 'devpilot/' + 'a'.repeat(48), commit: reviewCommit, pull: null, checks: [],
-  } }))
+  let pushPending = false
+  const publications = []
+  await page.route('**/api/projects/' + id + '/github/' + reviewWorkspace, route => {
+    if (route.request().method() === 'POST') {
+      const { action } = route.request().postDataJSON()
+      publications.push(action)
+      pushPending = action === 'push'
+      return pushPending
+        ? route.fulfill({ status: 409, json: { code: 'PUSH_RECOVERY_REQUIRED' } })
+        : route.fulfill({ json: { sha: reviewCommit, published: true } })
+    }
+    return route.fulfill({ json: {
+      branch: 'devpilot/' + 'a'.repeat(48), commit: reviewCommit, pendingPush: pushPending, pull: null, checks: [],
+    } })
+  })
   await page.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
   await runs.getByRole('button', { name: 'Wiederherstellen' }).waitFor()
   assert.match(page.url(), /\/laeufe\/dashboard-fixture/)
@@ -228,6 +240,16 @@ try {
   await navigation.getByRole('link', { name: 'Einstellungen' }).tap()
   await page.goBack()
   await runs.getByText(reviewCommit, { exact: true }).waitFor()
+
+  await runs.getByRole('button', { name: 'Push vorbereiten' }).tap()
+  await runs.getByRole('button', { name: 'Push bestätigen' }).tap()
+  const reconcile = runs.getByRole('button', { name: 'Push mit GitHub abgleichen' })
+  await reconcile.waitFor()
+  assert.equal(await runs.getByRole('button', { name: 'Push vorbereiten' }).count(), 0)
+  await page.reload()
+  await reconcile.tap()
+  await runs.getByText('Push bestätigt.', { exact: true }).waitFor()
+  assert.deepEqual(publications, ['push', 'reconcile'])
 
   await page.setViewportSize({ width: 390, height: 800 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)

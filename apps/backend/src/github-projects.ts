@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { AcquireProject } from './project-locks.js'
+import { openVersionedStore } from './sqlite-store.js'
 import { GitHubFailure, registerGitHubIssues } from './github-issues.js'
 import { execFile } from 'node:child_process'
 import { chown, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -36,6 +37,13 @@ export function registerGitHub(app: FastifyInstance, options: {
   const { directory, token, allowed } = options
   const fetchGitHub = options.fetchGitHub ?? fetch
   let importActive = false
+  const pushes = openVersionedStore(join(options.issueStateDirectory ?? directory, 'github-pushes.sqlite'), [db => db.exec(
+    'CREATE TABLE github_pushes (project_id TEXT NOT NULL, workspace_id TEXT NOT NULL, slug TEXT NOT NULL, branch TEXT NOT NULL, sha TEXT NOT NULL, PRIMARY KEY (project_id, workspace_id)) STRICT',
+  )])
+  app.addHook('onClose', async () => pushes.close())
+  const pendingPush = pushes.prepare('SELECT slug, branch, sha FROM github_pushes WHERE project_id = ? AND workspace_id = ?')
+  const reservePush = pushes.prepare('INSERT OR IGNORE INTO github_pushes VALUES (?, ?, ?, ?, ?)')
+  const finishPush = pushes.prepare('DELETE FROM github_pushes WHERE project_id = ? AND workspace_id = ? AND sha = ?')
 
   const runGit = options.runGit ?? (async (cwd, args, secret, identity) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)))
@@ -213,6 +221,8 @@ export function registerGitHub(app: FastifyInstance, options: {
     const repo = context(id, workspace)
     if (!repo || !options.branch) return reply.code(404).send({ message: 'GitHub-Worktree nicht gefunden.' })
     try {
+      const pending = pendingPush.get(id, workspace)
+      if (pending) return { branch: pending.branch, commit: pending.sha, pendingPush: true, pull: null, checks: [] }
       const branch = await options.branch(workspace)
       if (!branchPattern.test(branch.branch) || !shaPattern.test(branch.commit)) throw new Error()
       const pull = await pullFor(repo.slug, branch.branch, repo.base)
@@ -226,9 +236,9 @@ export function registerGitHub(app: FastifyInstance, options: {
     }
   })
 
-  app.post<Params & { Body: { title?: string; commit: string; branch?: string; confirmed: true; action?: 'push' | 'draft' } }>('/api/projects/:id/github/:workspace', {
+  app.post<Params & { Body: { title?: string; commit: string; branch?: string; confirmed: true; action?: 'push' | 'draft' | 'reconcile' } }>('/api/projects/:id/github/:workspace', {
     schema: { body: { type: 'object', additionalProperties: false, required: ['commit', 'confirmed'],
-      properties: { action: { enum: ['push', 'draft'] }, branch: { type: 'string', maxLength: 60 }, title: { type: 'string', minLength: 1, maxLength: 140 },
+      properties: { action: { enum: ['push', 'draft', 'reconcile'] }, branch: { type: 'string', maxLength: 60 }, title: { type: 'string', minLength: 1, maxLength: 140 },
         commit: { type: 'string', pattern: '^[a-f0-9]{40}$' }, confirmed: { const: true } } } },
   }, async (request, reply) => {
     const { id, workspace } = request.params
@@ -236,15 +246,33 @@ export function registerGitHub(app: FastifyInstance, options: {
     const inspect = options.branch
     const secret = repo && credential(repo.slug)
     if (!repo || !inspect || !secret) return reply.code(403).send({ message: 'Dieses Repository ist für GitHub-Schreibaktionen nicht freigegeben.' })
+    const httpsRemote = `https://github.com/${repo.slug}.git`
     const action = request.body.action
     const title = request.body.title?.trim()
-    if (action !== 'push' && !title) return reply.code(400).send({ message: 'Gib dem Pull Request einen Titel.' })
+    if (action !== 'push' && action !== 'reconcile' && !title) return reply.code(400).send({ message: 'Gib dem Pull Request einen Titel.' })
     const unlock = options.acquireProject(id)
     if (!unlock) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
     let temp: string | undefined
     try {
       if (repo.remoteId && (await remoteMetadata(repo.slug)).id !== repo.remoteId) {
         return reply.code(409).send({ message: 'Die GitHub-Repository-ID stimmt nicht mit dem Import überein.' })
+      }
+      const pending = pendingPush.get(id, workspace)
+      if (action === 'reconcile') {
+        if (!pending || pending.slug !== repo.slug || pending.branch !== request.body.branch || pending.sha !== request.body.commit) {
+          return reply.code(409).send({ message: 'Der abzugleichende Push hat sich geändert. Aktualisiere den GitHub-Status.' })
+        }
+        const ref = 'refs/heads/' + pending.branch
+        const remote = await runGit(directory, ['ls-remote', '--refs', '--', httpsRemote, ref], secret)
+        const [remoteSha, remoteRef, extra] = remote.split('\t')
+        if (remote && (!remoteSha || !shaPattern.test(remoteSha) || remoteRef !== ref || extra !== undefined)) {
+          throw new Error('Ungültiger GitHub-Branchstatus.')
+        }
+        finishPush.run(id, workspace, request.body.commit)
+        return { sha: request.body.commit, published: remote === request.body.commit + '\t' + ref }
+      }
+      if (pending) {
+        return reply.code(409).send({ code: 'PUSH_RECOVERY_REQUIRED', message: 'Der bisherige Push muss zuerst mit GitHub abgeglichen werden.' })
       }
       const { branch, commit, bundle } = await inspect(workspace, request.body.commit)
       if (!branchPattern.test(branch) || (action && branch !== request.body.branch) || commit !== request.body.commit || (action !== 'draft' && (!bundle || bundle.length > 700000))) {
@@ -264,8 +292,15 @@ export function registerGitHub(app: FastifyInstance, options: {
         if (await runGit(temp, ['rev-parse', 'refs/heads/exported']) !== commit) {
           return reply.code(409).send({ message: 'Der exportierte Commit stimmt nicht mit der Freigabe überein.' })
         }
-        await runGit(temp, ['push', '--', `https://github.com/${repo.slug}.git`,
-          `refs/heads/exported:refs/heads/${branch}`], secret)
+        if (!reservePush.run(id, workspace, repo.slug, branch, commit).changes) {
+          return reply.code(409).send({ code: 'PUSH_RECOVERY_REQUIRED', message: 'Ein Push ist bereits zum Abgleich vorgemerkt.' })
+        }
+        try {
+          await runGit(temp, ['push', '--', httpsRemote, `refs/heads/exported:refs/heads/${branch}`], secret)
+        } catch {
+          return reply.code(409).send({ code: 'PUSH_RECOVERY_REQUIRED', message: 'GitHub hat den Push nicht bestätigt. Gleiche zuerst den Branchstatus ab.' })
+        }
+        finishPush.run(id, workspace, commit)
         if (action === 'push') return { sha: commit }
       }
       const pull = await pullFor(repo.slug, branch, repo.base) ?? await github<Draft>(repo.slug, '/pulls', {
