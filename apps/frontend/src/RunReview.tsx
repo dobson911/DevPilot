@@ -14,6 +14,8 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [canRestore, setCanRestore] = useState(false)
+  const [canFollowUp, setCanFollowUp] = useState(false)
+  const [followUp, setFollowUp] = useState<string>()
   const [confirmRestore, setConfirmRestore] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -26,11 +28,13 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
           signal: controller.signal, cache: 'no-store',
         })
         if (!response.ok) throw new Error()
-        const result = await response.json() as { review: Change[] | null; verifications: typeof verifications; canRestore: boolean }
+        const result = await response.json() as { review: Change[] | null; verifications: typeof verifications; canRestore: boolean; canFollowUp?: boolean; followUp?: string }
         if (!controller.signal.aborted) {
           setReview(result.review)
           setVerifications(result.verifications)
           setCanRestore(result.canRestore)
+          setCanFollowUp(result.canFollowUp === true)
+          setFollowUp(result.followUp)
         }
       } catch {
         if (!controller.signal.aborted) setError('Änderungsbericht konnte nicht geladen werden.')
@@ -86,6 +90,30 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
     }
   }
 
+  const failedCheck = verifications.find(check => check.status === 'failed')
+
+  async function repairFailedCheck(checkId: string) {
+    if (busy || dirty || followUp || workspaceId === projectId ||
+      !window.confirm('Einen Reparaturauftrag für diesen fehlgeschlagenen Test im Session-Worktree starten?')) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/projects/${projectId}/runs`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          agentId: 'codex', conversationId: sessionId, mode: 'repair', confirmed: true, failedCheckId: checkId,
+          prompt: 'Untersuche den fehlgeschlagenen Prüflauf und behebe nur die dazugehörige Ursache in diesem Worktree. Kein Commit und keine Remote-Aktion.',
+        }),
+      })
+      const result = await response.json() as { id?: string; message?: string }
+      if (!response.ok || !result.id) throw new Error(result.message ?? 'Folgeauftrag konnte nicht gestartet werden.')
+      setFollowUp(result.id)
+      window.location.hash = `/projekte/${projectId}/laeufe/${result.id}?session=${sessionId}`
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Folgeauftrag konnte nicht gestartet werden.')
+    } finally { setBusy(false) }
+  }
+
   return (
     <section aria-label="Änderungen aus dem Lauf" className="project-form">
       <h3>Änderungen aus dem Lauf</h3>
@@ -125,6 +153,10 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
           </li>)}
         </ul>
       </>}
+      {followUp && <a className="action" href={`#/projekte/${projectId}/laeufe/${followUp}?session=${sessionId}`}>Zum Reparaturauftrag</a>}
+      {canFollowUp && !followUp && failedCheck && workspaceId !== projectId &&
+        <button type="button" className="action" disabled={busy || dirty}
+          onClick={() => void repairFailedCheck(failedCheck.id)}>Testfehler reparieren lassen</button>}
       {canRestore && <div className="project-form">
         {confirmRestore ? <>
           <p>Projektdateien auf den Stand vor diesem Agentenlauf zurücksetzen?</p>

@@ -183,7 +183,35 @@ try {
   assert.match(prompts.at(-1), /Multi guidance/)
   assert.match(prompts.at(-1), /Multi acceptance/)
   assert.deepEqual(agentWorkspaces.at(-1), { projectId: 'fixture-worktree', writableDirectories: ['src'] })
+  const multiRuns = '/api/projects/multi/runs'
+  async function waitForRun(path, status) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await request('GET', path, 200)).run.status === status) return
+      await delay(20)
+    }
+    assert.fail('Unexpected final run status at ' + path)
+  }
+  await waitForRun(multiRuns + '/' + worktreeRun.id, 'completed')
+  const failedVerification = await request('POST', '/api/projects/multi/checks/build/runs', 201, { conversationId: 'first', sourceRunId: worktreeRun.id })
+  await waitForRun(multiRuns + '/' + failedVerification.id, 'failed')
+  const followUpRequest = { agentId: 'modes', conversationId: 'first', mode: 'repair',
+    confirmed: true, failedCheckId: failedVerification.id, prompt: 'Repair only the failed check' }
+  await request('POST', multiRuns, 400, { ...followUpRequest, confirmed: false })
+  await request('POST', multiRuns, 409, { ...followUpRequest, conversationId: 'second' })
+  const followUp = await request('POST', multiRuns, 201, followUpRequest)
+  await waitForRun(multiRuns + '/' + followUp.id, 'completed')
+  assert.equal((await request('POST', multiRuns, 200, followUpRequest)).id, followUp.id)
+  assert.equal((await request('GET', multiRuns + '/' + worktreeRun.id + '/review', 200)).followUp, followUp.id)
+  const nested = await request('POST', '/api/projects/multi/checks/build/runs', 201, { conversationId: 'first', sourceRunId: followUp.id })
+  await waitForRun(multiRuns + '/' + nested.id, 'failed')
+  await request('POST', multiRuns, 409, { ...followUpRequest, failedCheckId: nested.id })
+  console.log('PASS: confirmed worktree repair is idempotent and cannot chain')
+
   const blocker = await start('legacy', 'wait for cancellation')
+  const leaseDb = new DatabaseSync(join(data, 'runs.sqlite'), { readOnly: true })
+  try {
+    assert.equal(leaseDb.prepare('SELECT run_id FROM execution_lease WHERE slot = 1').get().run_id, blocker.id)
+  } finally { leaseDb.close() }
   assert.equal(blocker.status, 'running')
   const enqueue = prompt => request('POST', runs, 202, {
     agentId: 'fixture', conversationId: separate.id, prompt, enqueue: true,
@@ -192,6 +220,10 @@ try {
   const discarded = await enqueue('Discarded queue item')
   await request('PATCH', other, 409, { archived: true })
   await request('POST', runs + '/' + discarded.id + '/cancel', 202)
+  const overflow = []
+  for (let index = 0; index < 49; index++) overflow.push(await enqueue('Queue capacity probe ' + index))
+  await request('POST', runs, 429, { agentId: 'fixture', conversationId: separate.id, prompt: 'Over capacity', enqueue: true })
+  for (const queued of overflow) await request('POST', runs + '/' + queued.id + '/cancel', 202)
   await app.close()
   const simulatedCrash = new DatabaseSync(join(data, 'runs.sqlite'))
   simulatedCrash.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(blocker.id)

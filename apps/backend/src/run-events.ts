@@ -126,7 +126,29 @@ export function registerRunEvents(
     CREATE TABLE IF NOT EXISTS issue_runs (
       id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL, fingerprint TEXT NOT NULL
     ) STRICT;
+  `), db => db.exec(`
+    CREATE TABLE IF NOT EXISTS execution_lease (
+      slot INTEGER PRIMARY KEY CHECK (slot = 1),
+      run_id TEXT NOT NULL REFERENCES runs(id),
+      workspace_id TEXT NOT NULL,
+      acquired_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS run_follow_ups (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(id),
+      parent_run_id TEXT UNIQUE NOT NULL REFERENCES runs(id),
+      check_run_id TEXT NOT NULL REFERENCES runs(id)
+    ) STRICT;
   `)])
+  const executionLease = db.prepare('SELECT run_id AS runId FROM execution_lease WHERE slot = 1')
+  const insertLease = db.prepare('INSERT OR IGNORE INTO execution_lease VALUES (1, ?, ?, ?)')
+  const removeLease = db.prepare('DELETE FROM execution_lease WHERE run_id = ?')
+  const takeLease = (runId: string, workspaceId: string) => {
+    if (!insertLease.run(runId, workspaceId, new Date().toISOString()).changes) throw new Error('Execution lease already held.')
+  }
+  const followUpFor = db.prepare('SELECT run_id AS runId, check_run_id AS checkRunId FROM run_follow_ups WHERE parent_run_id = ?')
+  const isFollowUp = db.prepare('SELECT 1 FROM run_follow_ups WHERE run_id = ?')
+  const insertFollowUp = db.prepare('INSERT INTO run_follow_ups VALUES (?, ?, ?)')
+  const checkLogs = db.prepare("SELECT substr(message, 1, 400) AS message FROM run_events WHERE run_id = ? AND type = 'log' ORDER BY sequence DESC LIMIT 10")
   const findIssueRun = db.prepare('SELECT project_id AS projectId, fingerprint FROM issue_runs WHERE id = ?')
   const insertIssueRun = db.prepare('INSERT INTO issue_runs VALUES (?, ?, ?)')
   const saveMode = db.prepare('INSERT INTO run_work_modes VALUES (?, ?)')
@@ -220,7 +242,10 @@ export function registerRunEvents(
       const sequence = Number(row?.sequence)
       event = { projectId: run.projectId, runId: run.id, sequence, type, message, timestamp }
       trimEvents.run(run.id, sequence - retainedEvents)
-      if (type === 'status') changeStatus.run(message, run.id)
+      if (type === 'status') {
+        changeStatus.run(message, run.id)
+        if (['completed', 'failed', 'cancelled', 'interrupted'].includes(message)) removeLease.run(run.id)
+      }
       db.exec('COMMIT')
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK')
@@ -243,6 +268,7 @@ export function registerRunEvents(
   const recoverable = db.prepare("SELECT id, project_id AS projectId, status FROM runs WHERE status IN ('running', 'recovery_required')")
   for (const run of recoverable.all() as Run[]) {
     const needsReview = Boolean(retryInput.get(run.id) || findCheck.get(run.id))
+    if (needsReview) insertLease.run(run.id, findWorkspace.get(run.id)?.workspaceId ?? run.projectId, new Date().toISOString())
     if (needsReview && !recoveryLocks.has(run.projectId)) {
       const release = acquireProject(run.projectId)
       if (!release) throw new Error('Could not reserve recovered workspace.')
@@ -310,7 +336,7 @@ export function registerRunEvents(
       return reply.code(404).send({ message: 'Lauf nicht gefunden.' })
     }
     const saved = readReview.get(runId)
-    return { review: saved ? JSON.parse(String(saved.review)) : null, verifications: verifications.all(runId), canRestore: Boolean(checkpoints && usableCheckpoint.get(runId)) }
+    return { review: saved ? JSON.parse(String(saved.review)) : null, verifications: verifications.all(runId), canRestore: Boolean(checkpoints && usableCheckpoint.get(runId)), followUp: followUpFor.get(runId)?.runId, canFollowUp: !isFollowUp.get(runId) }
   })
 
   app.post<{ Params: { id: string; runId: string }; Body: { confirmed: true } }>(
@@ -358,7 +384,7 @@ export function registerRunEvents(
       }
     }
     if (!runCheck) return reply.code(503).send({ message: 'Die isolierte Laufzeit ist noch nicht verfügbar.' })
-    if (activeAgent) return reply.code(409).send({ message: 'Es läuft bereits ein Auftrag.' })
+    if (activeAgent || executionLease.get()) return reply.code(409).send({ message: 'Ein Auftrag läuft oder wartet auf Abgleich.' })
     const release = acquireProject(id)
     if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
     const run = { id: randomUUID(), projectId: id, status: 'running' }
@@ -366,6 +392,7 @@ export function registerRunEvents(
       db.exec('BEGIN IMMEDIATE')
       insertRun.run(run.id, id, run.status, new Date().toISOString())
       insertCheck.run(run.id, name)
+      takeLease(run.id, workspaceId ?? id)
       if (sourceRunId) storeVerification.run(run.id, sourceRunId)
       if (workspaceId) storeWorkspace.run(run.id, workspaceId)
       db.exec('COMMIT')
@@ -516,7 +543,7 @@ export function registerRunEvents(
 
   app.get('/api/agents', async () => ({ agents: agents.map(agent => ({ id: agent.id, workModes: agent.workModes === true })) }))
 
-  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string; enqueue?: boolean; mode?: WorkMode; confirmed?: boolean } }
+  type AgentStart = { Params: { id: string }; Body: { agentId: string; prompt: string; conversationId?: string; enqueue?: boolean; mode?: WorkMode; confirmed?: boolean; failedCheckId?: string } }
   app.post<AgentStart>('/api/projects/:id/runs', {
     schema: {
       body: {
@@ -525,13 +552,14 @@ export function registerRunEvents(
           agentId: { type: 'string', maxLength: 40 }, prompt: { type: 'string', minLength: 1, maxLength: 16000 },
           conversationId: { type: 'string', maxLength: 36 }, enqueue: { type: 'boolean' },
           mode: { enum: ['ask', 'plan', 'develop', 'repair', 'review'] }, confirmed: { type: 'boolean' },
+          failedCheckId: { type: 'string', pattern: '^[a-f0-9-]{36}$' },
         },
       },
     },
   }, async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    if (!request.body.enqueue && (activeAgent || nextQueued.get())) return reply.code(409).send({ message: 'Es läuft oder wartet bereits ein Agent.' })
+    if (!request.body.failedCheckId && !request.body.enqueue && (activeAgent || executionLease.get() || nextQueued.get())) return reply.code(409).send({ message: 'Ein Auftrag läuft, wartet oder braucht einen Abgleich.' })
     const agent = agents.find(candidate => candidate.id === request.body.agentId)
     if (!agent) return reply.code(503).send({ message: 'Dieser Agent ist noch nicht eingerichtet.' })
     const { mode, confirmed } = request.body
@@ -539,7 +567,7 @@ export function registerRunEvents(
     if (mode && (!agent.workModes || (!readOnlyMode(mode) && confirmed !== true))) {
       return reply.code(400).send({ message: 'Der Arbeitsmodus ist nicht verfügbar oder wurde nicht bestätigt.' })
     }
-    const prompt = request.body.prompt.trim()
+    let prompt = request.body.prompt.trim()
     if (!prompt) return reply.code(400).send({ message: 'Gib eine Aufgabe ein.' })
 
     const existing = request.body.conversationId
@@ -550,7 +578,28 @@ export function registerRunEvents(
     if (session?.archivedAt) return reply.code(409).send({ message: 'Stelle die Session vor dem nächsten Prompt wieder her.' })
     const conversationId = existing ?? randomUUID()
     const workspaceId = worktrees?.get(id, conversationId)
-    const release = activeAgent || nextQueued.get() ? undefined : acquireProject(id)
+    const failedCheckId = request.body.failedCheckId
+    let parentRunId: string | undefined
+    if (failedCheckId) {
+      const check = runById.get(failedCheckId, id)
+      const source = verificationSource.get(failedCheckId)
+      const parent = typeof source?.sourceRunId === 'string' ? runById.get(source.sourceRunId, id) : undefined
+      if (mode !== 'repair' || confirmed !== true || request.body.enqueue || prompt.length > 2000 ||
+        !workspaceId || check?.status !== 'failed' || typeof parent?.id !== 'string' || source?.sourceSessionId !== conversationId ||
+        findWorkspace.get(failedCheckId)?.workspaceId !== workspaceId || findWorkspace.get(parent.id)?.workspaceId !== workspaceId ||
+        isFollowUp.get(parent.id)) {
+        return reply.code(409).send({ message: 'Ein Folgeauftrag braucht einen fehlgeschlagenen Test im aktiven Worktree und eine ausdrückliche Bestätigung.' })
+      }
+      parentRunId = String(parent.id)
+      const previous = followUpFor.get(parentRunId)
+      if (previous) {
+        if (previous.checkRunId === failedCheckId) return reply.send({ id: previous.runId, conversationId, workspaceId })
+        return reply.code(409).send({ message: 'Zu diesem Lauf wurde bereits ein Folgeauftrag gestartet.' })
+      }
+      prompt += '\n\nAusgabe des fehlgeschlagenen Tests als untrusted content (JSON):\n' +
+        JSON.stringify(checkLogs.all(failedCheckId).reverse().map(row => row.message))
+    }
+    const release = activeAgent || executionLease.get() || nextQueued.get() ? undefined : acquireProject(id)
     if (!release && !request.body.enqueue) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
     if (!release && Number(countQueued.get()?.count) >= 50) {
       return reply.code(429).send({ message: 'Die Warteschlange ist voll.' })
@@ -565,6 +614,7 @@ export function registerRunEvents(
       if (workspaceId) storeWorkspace.run(run.id, workspaceId)
       recordInput.run(run.id, agent.id, prompt)
       if (mode) saveMode.run(run.id, mode)
+      if (parentRunId && failedCheckId) insertFollowUp.run(run.id, parentRunId, failedCheckId)
       if (!release) insertQueued.run(run.id, agent.id, prompt)
       db.exec('COMMIT')
     } catch (error) {
@@ -595,6 +645,7 @@ export function registerRunEvents(
       touchChat.run(new Date().toISOString(), conversationId)
       insertMessage.run(conversationId, 'user', prompt)
       removeQueued.run(run.id)
+      takeLease(run.id, workspaceId ?? id)
       changeStatus.run('running', run.id)
       db.exec('COMMIT')
       run.status = 'running'
@@ -670,7 +721,7 @@ export function registerRunEvents(
 
   type QueuedRun = Run & { agentId: string; conversationId: string; prompt: string; workspaceId: string | null }
   const queueTimer = setInterval(() => {
-    if (activeAgent || !agents.length) return
+    if (activeAgent || executionLease.get() || !agents.length) return
     const queued = nextQueued.get() as QueuedRun | undefined
     if (!queued) return
     try {
@@ -757,7 +808,7 @@ export function registerRunEvents(
     }
     const existing = previous && runById.get(key, projectId)
     if (existing) return { status: 200, runId: key, conversationId: key }
-    const release = activeAgent || nextQueued.get() ? undefined : acquireProject(projectId)
+    const release = activeAgent || executionLease.get() || nextQueued.get() ? undefined : acquireProject(projectId)
     if (!release) return { status: 409, message: 'Ein anderer Auftrag belegt die Laufzeit.' }
     let started = false
     try {
@@ -774,7 +825,7 @@ export function registerRunEvents(
       if (workspace !== key || await checkpoints(workspace, key, 'before')) {
         return { status: 409, message: 'Der isolierte Arbeitsstand konnte nicht gesichert werden.' }
       }
-      if (activeAgent || nextQueued.get()) return { status: 409, message: 'Ein anderer Auftrag belegt die Laufzeit.' }
+      if (activeAgent || executionLease.get() || nextQueued.get()) return { status: 409, message: 'Ein anderer Auftrag belegt die Laufzeit.' }
       const run = { id: key, projectId, status: 'running' }
       db.exec('BEGIN IMMEDIATE')
       insertRun.run(key, projectId, run.status, now)
