@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import Fastify from "fastify";
 import websocket from '@fastify/websocket'
+import { createHostMemoryCheck } from './host-memory.js'
 import { inspectConnections } from './connection-diagnostics.js'
 import { registerAccess } from './access.js'
 import { registerApiContract } from './api-contract.js'
@@ -117,6 +118,7 @@ const projectIdentity = {
   gid: Number(process.env.DEVPILOT_PROJECT_GID ?? 1000),
 }
 if (agentNetwork) await assertRootlessDocker()
+const checkHostMemory = createHostMemoryCheck(process.env.DEVPILOT_MIN_AVAILABLE_RAM_MIB)
 const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : undefined)
 const codexWorker = process.env.DEVPILOT_CODEX_WORKER
 const agents: AgentAdapter[] = codexWorker ? [createCodexAppServer(codexWorker, id => join(workspaceBase(id), id))] : agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
@@ -188,6 +190,7 @@ const worktrees = terminalRuntime ? {
   },
 } : undefined
 const deployment = await registerDeployments(app, dataDirectory, {
+  checkHostMemory,
   projectExists: id => projectIdPattern.test(id) && Boolean(projects.get(id)),
   acquireProject,
   build: terminalRuntime && process.env.DEVPILOT_PREVIEW_ORIGIN ? async (id, commit, artifact) => {
@@ -247,7 +250,7 @@ const startIssueRun = registerRunEvents(app, dataDirectory, id => projectIdPatte
       ? { operation: 'restore-checkpoint', runId }
       : { operation: 'checkpoint', phase: action, runId })
     return result.error
-  } : undefined)
+  } : undefined, checkHostMemory)
 
 type ToolchainRequest = { Params: { id: string }; Body: { profile: 'node24' | 'python311' } }
 app.get<ToolchainRequest>('/api/projects/:id/toolchain', async (request, reply) => {
@@ -336,7 +339,7 @@ app.put<{ Params: { id: string }; Body: Record<string, string[]> }>('/api/projec
 })
 
 registerProjectTerminal(app, {
-  runtime: terminalRuntime, authorized: access.authorized, acquireProject,
+  runtime: terminalRuntime, authorized: access.authorized, acquireProject, checkHostMemory,
   projectExists: workspaceExists,
 })
 registerProjectGit(app, {
@@ -407,6 +410,7 @@ registerProjectFiles(app, workspaceExists, workspaceBase, acquireProject)
 
 const previewRuntime = agentNetwork ? createProjectRuntime(projects.directory, projectIdentity, undefined, projects.workspace, projects.toolchain) : undefined
 await registerPreviews(app, {
+  checkHostMemory,
   deployment,
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
   startService: previewRuntime ? async (id, command, _port, signal, connect) => {

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
 import type { GitSnapshot } from './project-git.js'
+import type { HostMemoryCheck } from './host-memory.js'
 import type { AcquireProject } from './project-locks.js'
 import { createRunLogStream, redactRunLog } from './run-log.js'
 import { createRunApprovals } from './run-approvals.js'
@@ -37,6 +38,7 @@ export function registerRunEvents(
   worktrees?: { get(id: string, sessionId: string): string | undefined; change(id: string, sessionId: string, remove: boolean, workspaceId?: string): Promise<void> },
   verified?: (projectId: string, commit: string) => void,
   checkpoints?: (id: string, runId: string, action: 'before' | 'after' | 'restore') => Promise<string | undefined>,
+  checkHostMemory?: HostMemoryCheck,
 ) {
   const db = openVersionedStore(join(directory, 'runs.sqlite'), [db => db.exec(`
     CREATE TABLE IF NOT EXISTS runs (
@@ -386,6 +388,8 @@ export function registerRunEvents(
       }
     }
     if (!runCheck) return reply.code(503).send({ message: 'Die isolierte Laufzeit ist noch nicht verfügbar.' })
+    const memoryBlock = checkHostMemory?.()
+    if (memoryBlock) return reply.code(503).send(memoryBlock)
     if (activeAgent || executionLease.get()) return reply.code(409).send({ message: 'Ein Auftrag läuft oder wartet auf Abgleich.' })
     const release = acquireProject(id)
     if (!release) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
@@ -613,6 +617,8 @@ export function registerRunEvents(
       prompt += '\n\nAusgabe des fehlgeschlagenen Tests als untrusted content (JSON):\n' +
         JSON.stringify(checkLogs.all(failedCheckId).reverse().map(row => row.message))
     }
+    const memoryBlock = checkHostMemory?.()
+    if (memoryBlock) return reply.code(503).send(memoryBlock)
     const release = activeAgent || executionLease.get() || nextQueued.get() ? undefined : acquireProject(id)
     if (!release && !request.body.enqueue) return reply.code(409).send({ message: 'Im Projekt läuft bereits eine Änderung.' })
     if (!release && Number(countQueued.get()?.count) >= 50) {
@@ -734,6 +740,7 @@ export function registerRunEvents(
   }
 
   type QueuedRun = Run & { agentId: string; conversationId: string; prompt: string; workspaceId: string | null }
+  let memoryBlockedRun: string | undefined
   const queueTimer = setInterval(() => {
     if (activeAgent || executionLease.get() || !agents.length) return
     const queued = nextQueued.get() as QueuedRun | undefined
@@ -745,6 +752,13 @@ export function registerRunEvents(
         removeQueued.run(queued.id)
         return
       }
+      const memoryBlock = checkHostMemory?.()
+      if (memoryBlock) {
+        if (memoryBlockedRun !== queued.id) publish(queued, 'log', memoryBlock.message)
+        memoryBlockedRun = queued.id
+        return
+      }
+      memoryBlockedRun = undefined
       const release = acquireProject(queued.projectId)
       if (release) launch({ id: queued.id, projectId: queued.projectId, status: 'queued' },
         agent, queued.prompt, queued.conversationId, queued.workspaceId ?? undefined, release)
@@ -824,6 +838,8 @@ export function registerRunEvents(
     }
     const existing = previous && runById.get(key, projectId)
     if (existing) return { status: 200, runId: key, conversationId: key }
+    const memoryBlock = checkHostMemory?.()
+    if (memoryBlock) return { status: 503, ...memoryBlock }
     const release = activeAgent || executionLease.get() || nextQueued.get() ? undefined : acquireProject(projectId)
     if (!release) return { status: 409, message: 'Ein anderer Auftrag belegt die Laufzeit.' }
     let started = false

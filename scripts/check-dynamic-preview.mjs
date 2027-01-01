@@ -21,9 +21,11 @@ const websocket = new WebSocketServer({ server })
 websocket.on('connection', socket => socket.on('message', data => socket.send(data)))
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let stopped = false
+let memoryBlocked = false
 
 try {
   await registerPreviews(app, {
+    checkHostMemory: () => memoryBlocked ? { code: 'HOST_MEMORY_LOW', message: 'Test fixture: low memory' } : undefined,
     origin, appOrigin, port: 18181, directory: '.', projectExists: value => value === id,
     async startService(_id, command, _port, signal, connect) {
       if (command[0] === 'exit-7') return { exitCode: 7, timedOut: false }
@@ -34,7 +36,14 @@ try {
     },
   })
   const api = '/api/projects/' + id + '/preview'
-  await app.inject({ method: 'POST', url: api + '/service', payload: { command: ['fixture'], port: server.address().port } })
+  const start = () => app.inject({ method: 'POST', url: api + '/service', payload: { command: ['fixture'], port: server.address().port } })
+  memoryBlocked = true
+  const refused = await start()
+  assert.equal(refused.statusCode, 503)
+  assert.equal(refused.json().code, 'HOST_MEMORY_LOW')
+  assert.equal((await app.inject(api)).json().active, false)
+  memoryBlocked = false
+  assert.equal((await start()).statusCode, 202)
   const path = '/p/' + id + '/test?q=one'
   assert.equal((await fetch(origin + path)).status, 403)
   const ticket = (await app.inject({ method: 'POST', url: api + '/ticket' })).json()

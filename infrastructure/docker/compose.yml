@@ -9,6 +9,7 @@ services:
     stop_grace_period: 30s
     environment:
       DEVPILOT_BIND_HOST: 0.0.0.0
+      DEVPILOT_MIN_AVAILABLE_RAM_MIB: "${DEVPILOT_MIN_AVAILABLE_RAM_MIB:-768}"
       DEVPILOT_PREVIEW_BIND_HOST: 0.0.0.0
       DEVPILOT_DATA_DIR: /data
       DEVPILOT_PUBLIC_ORIGIN: "${DEVPILOT_PUBLIC_ORIGIN:?Set the HTTPS DevPilot origin}"

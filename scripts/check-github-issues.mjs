@@ -17,6 +17,7 @@ let writes = 0
 let lostResponse = true
 let remoteId = 7
 let base = '1'.repeat(40)
+let memoryBlocked = false
 let revisionUnavailable = false
 let largeIssueList = false
 const workspaces = new Map()
@@ -43,7 +44,7 @@ function open() {
   }, undefined, async (workspace, id, action) => {
     assert.equal(workspace, id)
     effects.push([action, id])
-  })
+  }, () => memoryBlocked ? { code: 'HOST_MEMORY_LOW', message: 'Test fixture: low memory' } : undefined)
   registerGitHub(app, {
     issueRun: { async revision() {
       if (revisionUnavailable) throw new Error('Git runtime busy')
@@ -135,6 +136,12 @@ try {
   assert.equal((await submit()).statusCode, 409)
   assert.equal(effects.length, 0)
   base = preview.base
+  memoryBlocked = true
+  const refused = await submit()
+  assert.equal(refused.statusCode, 503)
+  assert.equal(refused.json().code, 'HOST_MEMORY_LOW')
+  assert.equal(effects.length, 0)
+  memoryBlocked = false
   const started = await submit()
   assert.equal(started.statusCode, 201, started.body)
   assert.equal(started.json().runId, preview.key)
