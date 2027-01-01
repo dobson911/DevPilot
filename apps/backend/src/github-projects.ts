@@ -12,7 +12,7 @@ const slugPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,60}$/iu
 const shaPattern = /^[a-f0-9]{40}$/u
 const branchPattern = /^devpilot\/[a-f0-9-]{36}$/u
 type Repository = { slug: string; base: string; remoteId?: number; baseSha?: string }
-type Remote = { id: number; full_name: string; default_branch: string; size: number; private: boolean }
+type Remote = { id: number; full_name: string; default_branch: string; size: number; private: boolean; permissions?: { push?: boolean } }
 type RemoteBranch = { name: string; commit: { sha: string }; protected: boolean }
 const pageSize = 12
 const pageQuery = { type: 'integer', minimum: 1, maximum: 100 } as const
@@ -70,7 +70,7 @@ export function registerGitHub(app: FastifyInstance, options: {
   async function remoteRequest(slug: string, path = '', body?: object, method?: string) {
     const secret = credential(slug)
     const result = await fetchGitHub(`https://api.github.com/repos/${slug}${path}`, {
-      redirect: 'error', signal: AbortSignal.timeout(10000), method: method ?? (body ? 'POST' : 'GET'),
+      redirect: 'manual', signal: AbortSignal.timeout(10000), method: method ?? (body ? 'POST' : 'GET'),
       headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
         'User-Agent': 'DevPilot', ...(secret ? { Authorization: 'Bearer ' + secret } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -89,11 +89,30 @@ export function registerGitHub(app: FastifyInstance, options: {
   async function remoteMetadata(slug: string) {
     const data = await github<Remote>(slug)
     if (!Number.isSafeInteger(data.id) || data.id <= 0 || !validSlug(data.full_name ?? '') ||
-      data.full_name.toLowerCase() !== slug.toLowerCase() || !Number.isSafeInteger(data.size) ||
+      !Number.isSafeInteger(data.size) ||
       typeof data.default_branch !== 'string' || typeof data.private !== 'boolean') {
       throw new Error('GitHub-Repository konnte nicht eindeutig zugeordnet werden.')
     }
+    if (data.full_name.toLowerCase() !== slug.toLowerCase()) throw new GitHubFailure(409)
     return data
+  }
+
+  async function verifyRepository(repo: Repository) {
+    const remote = await remoteMetadata(repo.slug)
+    if (repo.remoteId && remote.id !== repo.remoteId) throw new GitHubFailure(409)
+    return remote
+  }
+
+  function repositoryFailure(error: unknown) {
+    if (!(error instanceof GitHubFailure)) return undefined
+    if ([301, 302, 303, 307, 308, 409].includes(error.status)) {
+      return { status: 409, code: 'GITHUB_REPOSITORY_CHANGED',
+        message: 'Das GitHub-Repository wurde verschoben oder geändert. Prüfe die Freigabe und importiere es bei Bedarf neu.' }
+    }
+    if ([401, 403, 404].includes(error.status)) {
+      return { status: 403, code: 'GITHUB_ACCESS_CHANGED',
+        message: 'Der Zugriff auf GitHub konnte nicht bestätigt werden. Prüfe die Repository-Freigabe und die Berechtigungen.' }
+    }
   }
 
   if (options.issueStateDirectory) registerGitHubIssues(app, {
@@ -140,7 +159,9 @@ export function registerGitHub(app: FastifyInstance, options: {
           .map(branch => ({ name: branch.name, sha: branch.commit.sha, protected: branch.protected === true }))
         return { id: repository.id, defaultBranch: repository.default_branch, branches,
           hasNext: /rel="next"/u.test(branchResponse.headers.get('link') ?? '') }
-      } catch {
+      } catch (error) {
+        const problem = repositoryFailure(error)
+        if (problem) return reply.code(problem.status).send({ code: problem.code, message: problem.message })
         return reply.code(502).send({ message: 'GitHub-Branches konnten nicht geladen werden.' })
       }
     },
@@ -188,6 +209,8 @@ export function registerGitHub(app: FastifyInstance, options: {
       reply.code(201)
       return options.importProject(repository.full_name, branch, checkout, { remoteId: repository.id, baseSha })
     } catch (error) {
+      const problem = repositoryFailure(error)
+      if (problem) return reply.code(problem.status).send({ code: problem.code, message: problem.message })
       reply.code(422)
       return { message: error instanceof Error && /^GitHub antwortete mit HTTP \d{3}\.$/u.test(error.message)
         ? error.message : 'GitHub-Import fehlgeschlagen.' }
@@ -221,17 +244,21 @@ export function registerGitHub(app: FastifyInstance, options: {
     const repo = context(id, workspace)
     if (!repo || !options.branch) return reply.code(404).send({ message: 'GitHub-Worktree nicht gefunden.' })
     try {
+      const remote = await verifyRepository(repo)
+      const writable = remote.permissions?.push !== false && Boolean(credential(repo.slug))
       const pending = pendingPush.get(id, workspace)
-      if (pending) return { branch: pending.branch, commit: pending.sha, pendingPush: true, pull: null, checks: [] }
+      if (pending) return { branch: pending.branch, commit: pending.sha, pendingPush: true, writable, pull: null, checks: [] }
       const branch = await options.branch(workspace)
       if (!branchPattern.test(branch.branch) || !shaPattern.test(branch.commit)) throw new Error()
       const pull = await pullFor(repo.slug, branch.branch, repo.base)
-      if (!pull || !shaPattern.test(pull.head.sha)) return { ...branch, pull: null, checks: [] }
+      if (!pull || !shaPattern.test(pull.head.sha)) return { ...branch, writable, pull: null, checks: [] }
       const result = await github<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>(
         repo.slug, '/commits/' + pull.head.sha + '/check-runs?per_page=30').catch(() => undefined)
-      return { ...branch, pull: { number: pull.number, sha: pull.head.sha }, checks: (result?.check_runs ?? []).map(
+      return { ...branch, writable, pull: { number: pull.number, sha: pull.head.sha }, checks: (result?.check_runs ?? []).map(
         ({ name, status, conclusion }) => ({ name, status, conclusion })) }
-    } catch {
+    } catch (error) {
+      const problem = repositoryFailure(error)
+      if (problem) return reply.code(problem.status).send({ code: problem.code, message: problem.message })
       return reply.code(502).send({ message: 'GitHub-Status konnte nicht geladen werden.' })
     }
   })
@@ -254,8 +281,10 @@ export function registerGitHub(app: FastifyInstance, options: {
     if (!unlock) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
     let temp: string | undefined
     try {
-      if (repo.remoteId && (await remoteMetadata(repo.slug)).id !== repo.remoteId) {
-        return reply.code(409).send({ message: 'Die GitHub-Repository-ID stimmt nicht mit dem Import überein.' })
+      const remote = await verifyRepository(repo)
+      if (action !== 'reconcile' && remote.permissions?.push === false) {
+        return reply.code(403).send({ code: 'GITHUB_ACCESS_CHANGED',
+          message: 'Schreibzugriff auf GitHub fehlt. Prüfe deine Berechtigungen für dieses Repository.' })
       }
       const pending = pendingPush.get(id, workspace)
       if (action === 'reconcile') {
@@ -309,6 +338,8 @@ export function registerGitHub(app: FastifyInstance, options: {
       if (pull.head.sha !== commit) return reply.code(409).send({ message: 'Der Pull Request zeigt auf einen anderen Commit.' })
       return { number: pull.number, sha: commit }
     } catch (error) {
+      const problem = repositoryFailure(error)
+      if (problem) return reply.code(problem.status).send({ code: problem.code, message: problem.message })
       return reply.code(422).send({ message: error instanceof Error && /^GitHub antwortete mit HTTP \d{3}\.$/u.test(error.message)
         ? error.message : 'Branch oder Pull Request konnte nicht veröffentlicht werden.' })
     } finally {

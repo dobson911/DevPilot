@@ -170,14 +170,23 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
         const data = await response.json() as { repository?: typeof repository; writable: boolean }
         if (controller.signal.aborted) return
         setRepository(data.repository)
-        setWritable(data.writable)
+        setWritable(false)
         if (!data.repository || !workspaceId) return
         const remote = await fetch(route + '/' + workspaceId, { signal: controller.signal, cache: 'no-store' })
-        if (!remote.ok) throw new Error()
-        const details = await remote.json() as Branch
-        if (!controller.signal.aborted) { setBranch(details); setError('') }
-      } catch {
-        if (!controller.signal.aborted) setError('GitHub-Status konnte nicht geladen werden.')
+        const details = await remote.json() as Branch & { writable?: boolean; message?: string }
+        if (!remote.ok) throw new Error(details.message ?? 'GitHub-Status konnte nicht geladen werden.')
+        if (!controller.signal.aborted) {
+          setBranch(details)
+          setWritable(data.writable && details.writable !== false)
+          setError(data.writable && details.writable === false ? 'GitHub-Schreibzugriff fehlt. Prüfe die Berechtigungen.' : '')
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setBranch(undefined)
+          setWritable(false)
+          setConfirmation(undefined)
+          setError(error instanceof Error ? error.message : 'GitHub-Status konnte nicht geladen werden.')
+        }
       }
     }
 
@@ -196,6 +205,11 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
         body: JSON.stringify({ action, branch: branch.branch, ...(action === 'draft' ? { title } : {}), commit, confirmed: true }),
       })
       const result = await response.json() as { message?: string; number?: number; sha?: string; code?: string; published?: boolean }
+      if (result.code === 'GITHUB_REPOSITORY_CHANGED' || result.code === 'GITHUB_ACCESS_CHANGED') {
+        setBranch(undefined)
+        setConfirmation(undefined)
+        setWritable(false)
+      }
       if (result.code === 'PUSH_RECOVERY_REQUIRED') {
         setConfirmation(undefined)
         setRefresh(value => value + 1)

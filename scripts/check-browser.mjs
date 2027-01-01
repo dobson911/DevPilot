@@ -276,6 +276,7 @@ try {
     repository: { slug: 'fixture/private', base: 'main' }, writable: true,
   } }))
   let pushPending = false
+  let githubAccess = 'ok'
   const publications = []
   await page.route('**/api/projects/' + id + '/github/' + reviewWorkspace, route => {
     if (route.request().method() === 'POST') {
@@ -286,8 +287,14 @@ try {
         ? route.fulfill({ status: 409, json: { code: 'PUSH_RECOVERY_REQUIRED' } })
         : route.fulfill({ json: { sha: reviewCommit, published: true } })
     }
+    if (githubAccess === 'renamed') {
+      return route.fulfill({ status: 409, json: {
+        code: 'GITHUB_REPOSITORY_CHANGED', message: 'Das GitHub-Repository wurde verschoben oder geändert.',
+      } })
+    }
     return route.fulfill({ json: {
       branch: 'devpilot/' + 'a'.repeat(48), commit: reviewCommit, pendingPush: pushPending, pull: null, checks: [],
+      writable: githubAccess === 'ok',
     } })
   })
   await page.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
@@ -313,6 +320,19 @@ try {
   await page.reload()
   await reconcile.tap()
   await runs.getByText('Push bestätigt.', { exact: true }).waitFor()
+  assert.deepEqual(publications, ['push', 'reconcile'])
+  const refreshGithub = runs.getByRole('button', { name: 'GitHub-Status aktualisieren' })
+  githubAccess = 'read-only'
+  await refreshGithub.tap()
+  await runs.getByRole('alert').getByText(/GitHub-Schreibzugriff fehlt/).waitFor()
+  assert.equal(await runs.getByRole('button', { name: 'Push vorbereiten' }).count(), 0)
+  githubAccess = 'renamed'
+  await refreshGithub.tap()
+  await runs.getByRole('alert').getByText(/Das GitHub-Repository wurde verschoben/).waitFor()
+  assert.equal(await runs.getByText(reviewCommit, { exact: true }).count(), 0)
+  githubAccess = 'ok'
+  await refreshGithub.tap()
+  await runs.getByRole('button', { name: 'Push vorbereiten' }).waitFor()
   assert.deepEqual(publications, ['push', 'reconcile'])
 
   await page.setViewportSize({ width: 390, height: 800 })
