@@ -190,8 +190,9 @@ export async function writeProjectText(
       created = true
       try {
         if (process.platform !== 'win32') {
-          await file.chown(original.uid, original.gid)
+          // Apply the original mode while the temporary file still belongs to this process.
           await file.chmod(original.mode & 0o777)
+          await file.chown(original.uid, original.gid)
         }
         await file.writeFile(bytes)
         await file.sync()
