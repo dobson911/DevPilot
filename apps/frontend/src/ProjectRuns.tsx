@@ -97,9 +97,9 @@ function RunOutput({ projectId, run, showEvents, onStatus }: {
   )
 }
 
-export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace, dirty, codeContext, clearContext, visible }: {
+export default function ProjectRuns({ projectId, initialRunId, initialSessionId, onWorkspace, dirty, codeContext, clearContext, visible, setupCodex }: {
   projectId: string; initialRunId?: string; initialSessionId?: string; onWorkspace(id?: string): void
-  dirty?: boolean; codeContext?: string; clearContext?(): void; visible: boolean
+  dirty?: boolean; codeContext?: string; clearContext?(): void; visible: boolean; setupCodex?: boolean
 }) {
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string; workModes?: boolean }[]>([])
@@ -253,6 +253,22 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
     <section className="panel" aria-labelledby="run-output-heading">
       <h2 id="run-output-heading">Live-Ausgabe</h2>
       <ProjectChatHistory projectId={projectId} initialSessionId={initialSessionId} session={session ?? null} disabled={busy} onSelect={setSession} revision={chatRevision} />
+      {setupCodex && <section aria-label="Erster Codex-Abo-Test">
+        <h3>Erster Codex-Abo-Test</h3>
+        <p>Übernimm eine kurze Leseanfrage und starte sie anschließend mit „Agent starten“. Codex ändert dabei keine Projektdateien.</p>
+        {planConnected === false && <p>Verbinde zuerst das ChatGPT-Abo in den <a href="#/einstellungen">Einstellungen</a>.</p>}
+        <button type="button" className="action"
+          disabled={busy || planConnected !== true || session === undefined || Boolean(session?.archivedAt) ||
+            Boolean(draft.trim()) || !agents.some(agent => agent.id === 'codex' && agent.workModes)}
+          onClick={() => {
+            setAgentId('codex')
+            setMode('ask')
+            setConfirmed(false)
+            setPromptSession(conversation)
+            setPrompt('Antworte nur mit DEVPILOT_ABO_OK. Verwende keine Werkzeuge und ändere keine Dateien.')
+            document.getElementById('agent-prompt')?.focus()
+          }}>Abo-Testprompt übernehmen</button>
+      </section>}
       {agents.length > 0 ? (
         <form className="project-form" onSubmit={event => {
           event.preventDefault()
