@@ -67,7 +67,7 @@ Auf dem **Motorola** die HTTPS-Adresse aus tailscale serve status öffnen und mi
 
 Auf dem Raspberry Pi im DevPilot-Checkout ausführen. Docker und Tailscale werden als bestehende Dienste genutzt. Den tatsächlichen MagicDNS-Namen einsetzen und vor Änderungen `tailscale serve status` prüfen.
 
-Das Datenverzeichnis und die Passwortdatei außerhalb des Checkouts anlegen. Setze zuerst die unten gezeigten Variablen. Falls die Datei fehlt, nutze den Passwortblock unter **Kombinierter Start mit Schlüsselverwaltung und GitHub**, bevor du Compose startest. Die Passwortdatei enthält ein eigenes Passwort mit mindestens 16 Zeichen und soll nur dem Benutzer des Dienstes lesbar sein.
+Das Datenverzeichnis und die Passwortdatei außerhalb des Checkouts anlegen. Setze zuerst die unten gezeigten Variablen. Falls die Datei fehlt, nutze den Passwortblock unter **Kombinierter Start mit Schlüsselverwaltung und GitHub**, bevor du Compose startest. Die Passwortdatei enthält ein eigenes Passwort mit mindestens 6 Zeichen und soll nur dem Benutzer des Dienstes lesbar sein.
 
 ```sh
 export DEVPILOT_DATA_DIR="$HOME/.local/share/devpilot"
@@ -157,7 +157,7 @@ Für eine interne Testversion die Build-Schnellaktion mit einem sauberen Git-Arb
 
 Die Befehle auf dem **Raspberry Pi** im Checkout unter Bash ausführen. Zuerst die Variablen aus **Basisbetrieb** setzen. Für Agenten müssen Docker CLI und Compose auf den Rootless-Daemon zeigen. Beim Wechsel aus dem Basisbetrieb die Hinweise zum Datenverzeichnis unter **Optionaler Codex-Betrieb** beachten.
 
-Falls die Adminpasswortdatei noch fehlt, ein Passwort mit mindestens 16 Zeichen verdeckt eingeben. Vorhandene Dateien bleiben durch noclobber erhalten.
+Falls die Adminpasswortdatei noch fehlt, ein Passwort mit mindestens 6 Zeichen verdeckt eingeben. Vorhandene Dateien bleiben durch noclobber erhalten.
 
 ```bash
 install -d -m 700 "$(dirname "$DEVPILOT_ADMIN_PASSWORD_FILE")" "$DEVPILOT_DATA_DIR"
@@ -167,7 +167,7 @@ if [ ! -e "$DEVPILOT_ADMIN_PASSWORD_FILE" ]; then
     set -o noclobber
     read -r -s -p 'DevPilot-Adminpasswort: ' devpilot_password
     printf '\n'
-    [ "${#devpilot_password}" -ge 16 ] &&
+    [ "${#devpilot_password}" -ge 6 ] &&
       printf '%s\n' "$devpilot_password" > "$DEVPILOT_ADMIN_PASSWORD_FILE"
   )
 fi

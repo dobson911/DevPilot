@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Writable } from 'node:stream'
 import Fastify from 'fastify'
+import { registerAccess } from '../apps/backend/dist/access.js'
 import { registerApiContract } from '../apps/backend/dist/api-contract.js'
 import { openVersionedStore } from '../apps/backend/dist/sqlite-store.js'
 
@@ -20,6 +21,22 @@ app.post('/api/example', { schema: { body: { type: 'object', required: ['name'],
   properties: { name: { type: 'string' } },
 } } }, async (_request, reply) => reply.code(409).send({ message: 'Datei wurde geändert.', version: 'v2' }))
 app.get('/api/failure', async () => { throw new Error('private-audit-sentinel') })
+
+const remote = Fastify()
+const origin = 'https://devpilot.example'
+try {
+  assert.throws(() => registerAccess(remote, { origin, password: 'abcde' }), /mindestens 6 Zeichen/)
+  assert.throws(() => registerAccess(remote, { origin, password: String.fromCodePoint(0x1f642).repeat(5) }), /mindestens 6 Zeichen/)
+  assert.throws(() => registerAccess(remote, { origin: 'http://devpilot.example', password: 'abcdef' }), /HTTPS-Origin/)
+  registerAccess(remote, { origin, password: 'abcdef' })
+  const login = password => remote.inject({ method: 'POST', url: '/api/session/login', headers: { origin }, payload: { password } })
+  assert.equal((await login('abcde')).statusCode, 401)
+  const accepted = await login('abcdef')
+  assert.equal(accepted.statusCode, 200)
+  assert.match(accepted.headers['set-cookie'], /__Host-devpilot=.*; Secure; HttpOnly/)
+} finally {
+  await remote.close()
+}
 
 try {
   const path = join(folder, 'legacy.sqlite')

@@ -100,8 +100,9 @@ export function createModelGateway({ apiKey, anthropicKey, vault, chatgptPlan, r
       } else {
         outgoing.end()
       }
-    } catch {
-      if (!outgoing.headersSent) outgoing.writeHead(502).end()
+    } catch (error) {
+      const timedOut = signal.reason?.name === 'TimeoutError' || (error instanceof Error && error.name === 'TimeoutError')
+      if (!outgoing.headersSent) outgoing.writeHead(timedOut ? 504 : 502).end()
       else outgoing.destroy()
     } finally {
       active -= 1
