@@ -1,6 +1,8 @@
 import { useState } from 'react'
 
 type Change = { status: string; path: string }
+const mergeConflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
+
 type GitStatus = { initialized: boolean; changes: Change[] }
 
 export default function ProjectGit({ projectId }: { projectId: string }) {
@@ -64,6 +66,7 @@ export default function ProjectGit({ projectId }: { projectId: string }) {
                     setSelected(previous => checked ? [...previous, change.path] : previous.filter(path => path !== change.path))
                   }} />
                   <code>{change.status}</code> {change.path}
+                  {mergeConflicts.has(change.status) && <strong> · Merge-Konflikt</strong>}
                 </label>
                 <div className="editor-actions">
                   <button type="button" className="action" disabled={busy} onClick={() => action(async () => {
@@ -79,6 +82,9 @@ export default function ProjectGit({ projectId }: { projectId: string }) {
               </li>
             ))}
           </ul>
+          {status.changes.some(change => mergeConflicts.has(change.status)) && (
+            <p role="alert">Öffne den Diff der betroffenen Dateien und löse die Konflikte, bevor du den Merge abschließt.</p>
+          )}
           {diff && <pre className="text-preview" tabIndex={0} aria-label={`Diff für ${diff.path}`}>{diff.text || 'Kein Diff verfügbar.'}</pre>}
           {restore && (
             <div className="panel">

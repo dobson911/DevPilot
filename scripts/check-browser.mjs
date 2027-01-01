@@ -286,6 +286,46 @@ try {
   await site.getByRole('button', { name: 'Vorschau starten' }).waitFor()
   assert.equal((await popup.reload()).status(), 403)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  const previewRoute = '**/api/projects/' + id + '/preview'
+  await page.route(previewRoute, route => route.fulfill({ json: {
+    available: true, active: false, dynamicAvailable: true,
+    ...(dynamicStarted ? { error: 'Dynamische Vorschau beendet (Exit-Code 7).' } : {}),
+  } }))
+  let dynamicStarted = false
+  await page.route(previewRoute + '/service', route => {
+    dynamicStarted = true
+    assert.deepEqual(route.request().postDataJSON().command, ['node', '-e', 'process.exit(7)'])
+    return route.fulfill({ status: 202, json: { available: true, active: true, dynamicAvailable: true } })
+  })
+  await page.reload()
+  await site.getByText('Dynamische Vorschau', { exact: true }).tap()
+  await site.getByLabel('Startkommando, Programm und Argumente je Zeile').fill('node\n-e\nprocess.exit(7)')
+  await site.getByRole('button', { name: 'Projektdienst starten' }).tap()
+  await site.getByRole('alert').getByText(/Exit-Code 7/).waitFor()
+  await site.getByRole('button', { name: 'Vorschau starten', exact: true }).waitFor()
+  await page.unroute(previewRoute)
+  await page.unroute(previewRoute + '/service')
+
+  await page.route('**/api/projects/' + id + '/deployment', route => route.fulfill({ json: {
+    available: true, building: false, error: 'Build fehlgeschlagen (Exit-Code 7).',
+    verified: [], active: { sha: 'a'.repeat(40) }, previous: null,
+  } }))
+  await page.goto(origin + '/#/projekte/' + id + '?tab=deployment')
+  const deployment = page.getByRole('region', { name: 'Interne Testversion' })
+  await deployment.getByRole('alert').getByText(/Exit-Code 7/).waitFor()
+  await deployment.getByText(/Aktiver Commit: a{12}/).waitFor()
+  await page.unroute('**/api/projects/' + id + '/deployment')
+
+  await page.route('**/api/projects/' + id + '/git', route => route.fulfill({ json: {
+    initialized: true, changes: [{ path: 'public/index.html', status: 'UU' }],
+  } }))
+  await page.goto(origin + '/#/projekte/' + id + '?tab=git')
+  const gitPanel = page.getByRole('region', { name: 'Git', exact: true })
+  await gitPanel.getByRole('button', { name: 'Änderungen laden' }).tap()
+  await gitPanel.getByText('Merge-Konflikt', { exact: false }).waitFor()
+  await gitPanel.getByRole('alert').getByText(/Öffne den Diff/).waitFor()
+  await page.unroute('**/api/projects/' + id + '/git')
+
   const reviewWorkspace = '7ba61bfb-ea85-4541-91be-1636f28265bf'
   const fixture = new DatabaseSync(join(data, 'runs.sqlite'), { timeout: 5000 })
   try {

@@ -33,6 +33,15 @@ export async function copyBuild(directory: string, workspaceId: string, target: 
   await copy('dist', target)
 }
 
+export class DeploymentBuildFailure extends Error {
+  readonly exitCode: number
+
+  constructor(exitCode: number) {
+    super('Deployment build failed')
+    this.exitCode = exitCode
+  }
+}
+
 export async function registerDeployments(app: FastifyInstance, data: string, options: {
   projectExists(id: string): boolean
   acquireProject: AcquireProject
@@ -104,9 +113,11 @@ export async function registerDeployments(app: FastifyInstance, data: string, op
         insertRelease.run(releaseId, id, commit, new Date().toISOString())
         updateTarget.run(id, releaseId)
         db.exec('COMMIT')
-      } catch {
+      } catch (error) {
         if (db.isTransaction) db.exec('ROLLBACK')
-        errors.set(id, 'Der Build oder die Veröffentlichung ist fehlgeschlagen.')
+        errors.set(id, error instanceof DeploymentBuildFailure
+          ? 'Der Build ist fehlgeschlagen (Exit-Code ' + error.exitCode + '). Prüfe die Build-Schnellaktion und veröffentliche danach erneut.'
+          : 'Der Build oder die Veröffentlichung ist fehlgeschlagen. Prüfe die Build-Schnellaktion und den Inhalt von dist/.')
         await rm(artifact, { recursive: true, force: true }).catch(() => undefined)
       } finally {
         background.delete(id)

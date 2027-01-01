@@ -75,7 +75,7 @@ export default function ProjectDeployment({ projectId }: { projectId: string }) 
           <button type="submit" className="action">Testversion öffnen</button>
         </form>}
       </>}
-      {(error || status?.error) && <p role="alert">{error ?? status?.error}</p>}
+      {(error || status?.error) && <p role="alert">{error || status?.error}</p>}
     </section>
   )
 }

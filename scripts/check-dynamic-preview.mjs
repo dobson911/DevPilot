@@ -25,7 +25,8 @@ let stopped = false
 try {
   await registerPreviews(app, {
     origin, appOrigin, port: 18181, directory: '.', projectExists: value => value === id,
-    async startService(_id, _command, _port, signal, connect) {
+    async startService(_id, command, _port, signal, connect) {
+      if (command[0] === 'exit-7') return { exitCode: 7, timedOut: false }
       connect(port => spawn(process.execPath, ['infrastructure/docker/preview-tunnel.mjs', String(port)],
         { stdio: ['pipe', 'pipe', 'pipe'] }))
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
@@ -58,6 +59,14 @@ try {
   assert.equal(stopped, true)
   assert.equal(ws.readyState, WebSocket.CLOSED)
   assert.equal((await fetch(origin + path, { headers: { cookie } })).status, 403)
+  assert.equal((await app.inject(api)).json().error, undefined)
+  const failed = await app.inject({ method: 'POST', url: api + '/service',
+    payload: { command: ['exit-7'], port: server.address().port } })
+  assert.equal(failed.statusCode, 202)
+  const status = (await app.inject(api)).json()
+  assert.equal(status.active, false)
+  assert.match(status.error, /Exit-Code 7/)
+  assert.match(status.error, /Startkommando/)
   console.log('PASS: protected HTTP and WebSocket preview, filtered cookies and immediate revocation')
 } finally {
   for (const client of websocket.clients) client.terminate()

@@ -26,7 +26,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
   directory: string | ((id: string) => string)
   projectExists(id: string): boolean
   deployment?: { active(projectId: string): string | undefined; isActive(releaseId: string): boolean; directory: string }
-  startService?: (id: string, command: [string, ...string[]], port: number, signal: AbortSignal, connect: (value: PreviewConnector) => void) => Promise<void>
+  startService?: (id: string, command: [string, ...string[]], port: number, signal: AbortSignal, connect: (value: PreviewConnector) => void) => Promise<void | { exitCode: number; timedOut: boolean }>
   port?: number
   host?: string
 }) {
@@ -35,13 +35,14 @@ export async function registerPreviews(app: FastifyInstance, options: {
   const previews = new Map<string, { folder: string; session: string; expires: number; deployment?: boolean }>()
   type Service = { id: string; port: number; stop: AbortController; connect?: PreviewConnector }
   let service: Service | undefined
+  const serviceErrors = new Map<string, string>()
   const tickets = new Map<string, { id: string; expires: number }>()
   const isActive = (id: string) => (previews.get(id)?.expires ?? 0) > Date.now()
 
   app.get<ProjectParams>('/api/projects/:id/preview', async (request, reply) => {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-    return { available: Boolean(origin), active: isActive(id), dynamicAvailable: Boolean(options.startService) }
+    return { available: Boolean(origin), active: isActive(id), dynamicAvailable: Boolean(options.startService), error: serviceErrors.get(id) }
   })
   if (!origin) return
 
@@ -61,6 +62,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
     for (const folder of ['dist', 'public']) {
       try {
         await readProjectBytes(directoryFor(id), id, `${folder}/index.html`, 1024 * 1024)
+        serviceErrors.delete(id)
         previews.set(id, { folder, session: token(), expires: Date.now() + sessionLifetime })
         return { available: true, active: true }
       } catch (error) {
@@ -87,10 +89,19 @@ export async function registerPreviews(app: FastifyInstance, options: {
       if (command.some(item => item.includes('\0'))) return reply.code(400).send({ message: 'Ungültiges Kommando.' })
       const stop = new AbortController()
       const current: Service = { id, port: targetPort, stop }
+      serviceErrors.delete(id)
       service = current
       previews.set(id, { folder: '', session: token(), expires: Date.now() + sessionLifetime })
-      void options.startService(id, command, targetPort, stop.signal, connect => { current.connect = connect }).catch(() => {
-        if (!stop.signal.aborted) request.log.warn('Dynamic preview stopped')
+      void options.startService(id, command, targetPort, stop.signal, connect => { current.connect = connect }).then(result => {
+        if (stop.signal.aborted) return
+        const reason = result?.timedOut ? 'Zeitlimit erreicht'
+          : result ? 'Exit-Code ' + result.exitCode : 'Prozess beendet'
+        serviceErrors.set(id, 'Die dynamische Vorschau wurde beendet (' + reason + '). Prüfe das Startkommando und starte sie erneut.')
+      }).catch(() => {
+        if (!stop.signal.aborted) {
+          serviceErrors.set(id, 'Die dynamische Vorschau konnte nicht gestartet werden. Prüfe das Startkommando und versuche es erneut.')
+          request.log.warn('Dynamic preview stopped')
+        }
       }).finally(() => {
         if (service === current) {
           previews.delete(id)
@@ -105,6 +116,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
     const { id } = request.params
     if (!projectExists(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
     if (service?.id === id) service.stop.abort()
+    serviceErrors.delete(id)
     previews.delete(id)
     for (const [key, ticket] of tickets) if (ticket.id === id) tickets.delete(key)
     return { available: true, active: false, dynamicAvailable: Boolean(options.startService) }
