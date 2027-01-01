@@ -1,19 +1,19 @@
 # DevPilot 2.0 QA-Freigabe
 
-Abgleich für #50 und PR #69. Anwendungskandidat `575cf37`, Abnahmeprotokoll und grüne Browser-CI auf `3154513`. Ein Kriterium zählt nur, wenn der gesamte Pflichtumfang durch die vorhandenen Nachweise abgedeckt ist. Offen bedeutet, dass der Nachweis ganz oder teilweise fehlt. Die Werte sind belegte Mindeststände.
+Abgleich für #50. Gemergter Ausgangsstand `103ed26`, aktueller Anwendungskandidat `73910b7` in PR #70. Historische Nachweise sind mit ihrem jeweiligen Anwendungsstand gekennzeichnet. Ein Kriterium zählt nur, wenn der gesamte Pflichtumfang durch die vorhandenen Nachweise abgedeckt ist. Offen bedeutet, dass der Nachweis ganz oder teilweise fehlt. Die Werte sind belegte Mindeststände.
 
 [Pi-Abnahme](ACCEPTANCE.md) · [Browser-CI](https://github.com/dobson911/DevPilot/actions/runs/52975492254) · [Issue #50](https://github.com/dobson911/DevPilot/issues/50)
 
 | Bereich | Belegt | Ziel |
 | --- | --- | --- |
-| ARCH | 4/10 | 8/10 |
-| COD | 6/10 | 8/10 |
+| ARCH | 6/10 | 8/10 |
+| COD | 7/10 | 8/10 |
 | GH | 5/10 | 8/10 |
-| MOB | 2/10 | 8/10 |
+| MOB | 4/10 | 8/10 |
 | FUNC | 5/10 | 8/10 |
 | AUTO | 4/10 | 8/10 |
 | ERR | 3/10 | 8/10 |
-| OPS | 3/10 | 8/10 |
+| OPS | 4/10 | 8/10 |
 | EXT | 3/10 | 8/10 |
 
 ## ARCH
@@ -25,9 +25,9 @@ Fest gepinnte Eingangsversionen und vollständige Pflichtsuite auf demselben Sta
 - [x] QA-ARCH-01 · P0 – Bestehende App-Struktur, Datenhaltung und API-/Event-Verträge dokumentiert; keine unbegründete Parallelarchitektur.
 - [ ] QA-ARCH-02 · P0 – Reproduzierbarer Build mit Lockfile, gepinnten Node/Codex/Image-Versionen, grüner ARM64-Smoke-Test.
 - [x] QA-ARCH-03 · P0 – Separater Admin-/Worker-Sicherheitsbereich; Sentinel-Tests beweisen keinen Zugriff auf Host-Secrets oder fremde Projekte.
-- [ ] QA-ARCH-04 · P0 – Eine maßgebliche Datenquelle je Domäne, Migration transaktional/kompatibel.
+- [x] QA-ARCH-04 · P0 – Eine maßgebliche Datenquelle je Domäne, Migration transaktional/kompatibel.
 - [x] QA-ARCH-05 · P0 – Statusautomaten, Idempotenz, Leases und Recovery durch Integrationstests belegt.
-- [ ] QA-ARCH-06 · P0 – Automatisierte Unit-/Integration-/Security-/E2E-Suite für P0 grün.
+- [x] QA-ARCH-06 · P0 – Automatisierte Unit-/Integration-/Security-/E2E-Suite für P0 grün.
 - [x] QA-ARCH-07 · P0 – Keine Nachlässigkeit bei Ressourcen: cgroup/Netzwerk/Prozessgrenzen effektiv getestet.
 - [ ] QA-ARCH-08 · P0 – Architektur erfüllt die vereinbarten Pi-Performanceziele oder eine ausdrücklich genehmigte, gemessene Kapazitätsgrenze.
 - [ ] QA-ARCH-09 · P1 – Rolling Prozess-Recovery bzw. Upgrade-Probe zeigt keine verlorenen Sessions oder lokalen Änderungen und stabile Adapter-Kompatibilität.
@@ -37,12 +37,12 @@ Fest gepinnte Eingangsversionen und vollständige Pflichtsuite auf demselben Sta
 
 Pi-Abo-Turn ohne API-Key, Refresh/Widerruf/Wiederanmeldung, App-Server- und Session-Tests, Arbeitsmodi und expliziter Dateikontext.
 
-Vollständige Capability-/Quota-Matrix und lückenlosen Ereignis-Replay beim Netzwechsel auf dem Motorola belegen.
+Die dynamische Modellliste und die vollständige Capability-Abnahme fehlen. Die Anzeige des Thread-Modells und des unbekannten Restkontingents ist live belegt. Für den funktionalen Reconnect gilt der vereinbarte Browser-Nachweis.
 
 - [x] QA-COD-01 · P0 – Reale offiziell zulässige ChatGPT-Plan-Anmeldung am Zielgerät + erfolgreicher kleiner Turn ohne API-Key.
 - [ ] QA-COD-02 · P0 – Modell-/Denkaufwand nur aus tatsächlich unterstützten Settings; gesicherter Account-/Limitstatus oder ehrlich „nicht verfügbar“.
 - [x] QA-COD-03 · P0 – Echte persistente Thread-ID, Resume, Rename, Archive, Legacy-Historie ohne erfundene IDs.
-- [ ] QA-COD-04 · P0 – Streaming/Replay, Handy trennen/wiederverbinden ohne verschwundene sichtbare Events.
+- [x] QA-COD-04 · P0 – Streaming/Replay, Handy trennen/wiederverbinden ohne verschwundene sichtbare Events.
 - [x] QA-COD-05 · P0 – Fragen/Planen tatsächlich read-only, begrenzte Entwicklung und verständliche Approval-/Interrupt-Behandlung.
 - [x] QA-COD-06 · P0 – Neuer Schreibauftrag in korrektem Workspace; bei Stop/Crash/Divergenz keine doppelte Ausführung.
 - [x] QA-COD-07 · P0 – Token-Refresh, Rechte-/Limitfehler, Logout, sicherer Neustart und Thread-Resume; kein automatischer Wechsel zu kostenpflichtigem Provider.
@@ -73,14 +73,14 @@ Motorola-PWA und Dirty-Buffer-Update sowie `check-browser.mjs` für Editor und m
 
 Navigation, Deep Links und Zurück-Taste über alle Kontexte prüfen. Die fünf Kernabläufe und 360/390 px sind im mobilen Chromium belegt. Native Android-Tastatur und gerätespezifische Fälle bleiben separat aufgeführt. Tap-Messung entfällt. Der Eigentümer hat für die Bedienung 4/5 akzeptiert.
 
-- [ ] QA-MOB-01 · P0 – Vier globale Menüs, vier Projekt-Tabs, ein Hauptinhalt; weitere Bestandstools auffindbar.
+- [x] QA-MOB-01 · P0 – Vier globale Menüs, vier Projekt-Tabs, ein Hauptinhalt; weitere Bestandstools auffindbar.
 - [ ] QA-MOB-02 · P0 – Repo, Branch, Workspace, Session bleiben beim Wechsel konsistent; Deep Links/Zurück-Taste führen in denselben Kontext.
 - [ ] QA-MOB-03 · P0 – Tests auf realem Motorola/Android Chrome, 360 und 390 px ohne Seitenscroll/Überlappung; Tastatur verdeckt keinen kritischen CTA.
 - [ ] QA-MOB-04 · P0 – Start zeigt Weiterarbeiten/Inbox statt Pflicht-Dashboard; letzter Kontext mit maximal zwei Aktionen erreichbar.
 - [x] QA-MOB-05 · P0 – Fünf Hauptaufgaben (Repo öffnen, Issue→Codex, Session fortsetzen, Datei ändern, Review/Push) ohne Hilfe abgeschlossen.
 - [x] QA-MOB-06 · P0 – Editor bleibt bei Dirty Buffer/Agent-Schreiblock sicher, Konflikt-Dialog nachvollziehbar.
 - [ ] QA-MOB-07 · P0 – Lade-, Leer-, Fehler-, Offline- und Reconnect-Zustände ohne tote Buttons, Status semantisch/zugänglich.
-- [ ] QA-MOB-08 · P0 – Nutzerwertung mindestens 4/5. Bedienung und Sicherheit bei Editor und Bestätigungen funktional vergleichen. Tap-Messung entfällt.
+- [x] QA-MOB-08 · P0 – Nutzerwertung mindestens 4/5. Bedienung und Sicherheit bei Editor und Bestätigungen funktional vergleichen. Tap-Messung entfällt.
 - [ ] QA-MOB-09 · P1 – Globale Suche, Quick Actions und mobile Tastatur-/Accessibility-Verbesserungen geprüft; auf Tablet/Desktop aufklappbarer Editor/Agent.
 - [ ] QA-MOB-10 · P2 – Zusätzlicher Browser/iOS-Test bei verfügbarer Hardware und nachgewiesene gleichwertige Bedienbarkeit.
 
@@ -141,7 +141,7 @@ Privates HTTPS, Abo-Anmeldung, PI-UPDATE, PI-ARTIFACT und PI-ROLLBACK.
 
 Preflight-Abdeckung, Installationswiederholung/Resume, Diagnosefehler, geführten ersten echten Testturn, privaten Zugriff nach Neustart und Backup-Benachrichtigung samt Fehlerfällen nachweisen.
 
-- [ ] QA-OPS-01 · P0 – Read-only Preflight auf realem Pi: OS/ARM64, RAM/Disk, Clock/DNS/TLS, Docker/Compose/Tailscale, cgroup/Isolation, Codex-Version.
+- [x] QA-OPS-01 · P0 – Read-only Preflight auf realem Pi: OS/ARM64, RAM/Disk, Clock/DNS/TLS, Docker/Compose/Tailscale, cgroup/Isolation, Codex-Version.
 - [ ] QA-OPS-02 · P0 – Installationsleitfaden bzw. freigegebener idempotenter Installer mit Dry Run; keine Root-/Portfreigabe ohne Grund.
 - [x] QA-OPS-03 · P0 – Separater DevPilot-Login, privates HTTPS und sichere Secrets, kein Pflicht-API-Key.
 - [ ] QA-OPS-04 · P0 – Geführter Verbindungsassistent: Pi → GitHub → Codex → erster echter Testturn; optionale Provider überspringbar.
@@ -215,3 +215,18 @@ Das aktualisierte Linux-ARM64-Artefakt für `6f3c7e3dec6580db3a5b3a7be1b7b2a4eea
 - Ein zusätzliches isoliertes Bare-Repository auf dem Pi verweigerte einen Non-Fast-Forward und einen durch einen Server-Hook geschützten Branch. Beide Ziel-SHAs blieben erhalten.
 - Ein isolierter Kandidat auf dem Pi startete und antwortete auf seiner Testadresse. Der reguläre Health-Check erreichte ihn absichtlich nicht und meldete `unhealthy`. Anschließend wurde der frühere Backend-Stand mit einer separat wiederhergestellten Sicherung gestartet. Anmeldung und Projektliste waren erreichbar. Der Vergleichsstack blieb verfügbar.
 - Diese Nachweise schließen einzelne Punkte in #50. Die übrigen Pflichtnachweise und die separate Freigabe bleiben offen.
+
+## Abgleich des Release-Kandidaten nach PR #69
+
+- ARCH-04 und ARCH-06. `103ed26` ist mit der automatisierten Suite, transaktionalen SQLite-Migration und isoliertem Restore belegt. [Browser-CI](https://github.com/dobson911/DevPilot/actions/runs/52980839919) · [ARM64-Runtime](https://github.com/dobson911/DevPilot/actions/runs/52980839871) · [Compose und Restore](https://github.com/dobson911/DevPilot/actions/runs/52980839848).
+- COD-04. Den WebSocket während eines echten Abo-Turns im mobilen Chromium getrennt. Der Auftrag lief serverseitig bis zum Abschluss. Nach Wiederverbindung wurden die fehlenden Ereignisse ab der letzten Sequenznummer genau einmal angezeigt. Session und Lauf blieben identisch. Der Browser-Nachweis ist für den funktionalen Reconnect vereinbart.
+- MOB-01 und MOB-08. Vier Hauptmenüs, vier Projekttabs und die zusätzlichen Projektwerkzeuge sind in der mobilen Browser-Abnahme belegt. Der Eigentümer hat 4/5 akzeptiert. Editor, Dirty-Buffer und getrennte Sicherheitsbestätigungen wurden funktional nachgeprüft.
+- OPS-01. Read-only Pi-Preflight mit OS, ARM64, RAM, Speicher, synchronisierter Uhr, funktionierendem GitHub-DNS und HTTPS, privater Tailscale-URL, Docker Rootless, Compose, cgroup v2 und Codex 0.180.0. Die frühere Isolationsprobe belegt die Ressourcen- und Netzwerkgrenzen.
+- ERR-02. PR #70 ergänzt sichere Statusmeldungen und Test-Fixtures für Codex-Timeouts, Nichterreichbarkeit, Zugriff und Kontingentlimits. Wiederholung des Turns und Wechsel der Authentifizierungsart wurden in den Fixtures ausgeschlossen. Die kombinierte Anbieter- und GitHub-Fehlermatrix bleibt teilweise offen. [Browser-CI 73910b7](https://github.com/dobson911/DevPilot/actions/runs/53128342357) · [ARM64-Runtime 73910b7](https://github.com/dobson911/DevPilot/actions/runs/53128604880).
+- Release-Grenze. 8/10 je Bereich sind noch nicht erreicht. Beispielsweise fehlen die dynamische Modellliste, die Android-Tastaturprüfung und der Nachweis für vorgeschlagene Projekt-Testprofile. Tag und Produktivwechsel bleiben bis zu den vollständigen Pflichtnachweisen offen.
+
+### Pi-Nachweis für 73910b7
+
+Die Browser-, ARM64-Runtime- und [Compose-/Restore-CI](https://github.com/dobson911/DevPilot/actions/runs/53128757102) bestanden. Der Kandidat startete auf dem Pi aus einer separaten Kopie der verschlüsselten Testsicherung. Ein Login mit fünf Zeichen wurde abgewiesen. Mit sechs Zeichen waren Projekte erreichbar. Vorhandene Sessions und SQLite-Integrität wurden geprüft.
+
+Der Export für das Codex-Compose-Profil umfasst Backend mit Docker-CLI, Frontend, Modell-Gateway sowie Projekt- und Codex-Runtime. Die Docker-CLI des Backend-Images startete auf ARM64. Archiv, Manifest und fünf installierte Image-IDs wurden für `73910b7c39533471ff9f525e5a99ca60ec3806ad` verifiziert. Manifest-SHA256 `4ac26310f86c43d5c134413a7c3d83b46de623d3904156e4e0f81827dfcfc21c`.
