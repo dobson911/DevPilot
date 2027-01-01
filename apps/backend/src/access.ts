@@ -8,7 +8,7 @@ const localHosts = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
 export function registerAccess(app: FastifyInstance, options: { origin?: string; password?: string }) {
   const { origin, password } = options
   const required = origin !== undefined || password !== undefined
-  if (required && (!origin || new URL(origin).origin !== origin || !origin.startsWith('https://') || !password || password.length < 6)) {
+  if (required && (!origin || new URL(origin).origin !== origin || !origin.startsWith('https://') || !password || [...password].length < 6)) {
     throw new Error('Remote-Zugriff benötigt einen HTTPS-Origin und ein Passwort mit mindestens 6 Zeichen.')
   }
 

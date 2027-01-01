@@ -26,6 +26,7 @@ const remote = Fastify()
 const origin = 'https://devpilot.example'
 try {
   assert.throws(() => registerAccess(remote, { origin, password: 'abcde' }), /mindestens 6 Zeichen/)
+  assert.throws(() => registerAccess(remote, { origin, password: String.fromCodePoint(0x1f642).repeat(5) }), /mindestens 6 Zeichen/)
   assert.throws(() => registerAccess(remote, { origin: 'http://devpilot.example', password: 'abcdef' }), /HTTPS-Origin/)
   registerAccess(remote, { origin, password: 'abcdef' })
   const login = password => remote.inject({ method: 'POST', url: '/api/session/login', headers: { origin }, payload: { password } })
