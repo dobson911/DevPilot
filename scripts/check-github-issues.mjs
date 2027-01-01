@@ -18,6 +18,7 @@ let lostResponse = true
 let remoteId = 7
 let base = '1'.repeat(40)
 let revisionUnavailable = false
+let largeIssueList = false
 const workspaces = new Map()
 const effects = []
 
@@ -59,6 +60,16 @@ function open() {
       assert.equal(options.headers.Authorization, 'Bearer fixture-only')
       if (!path) return Response.json({ id: remoteId, full_name: 'owner/private', private: true, size: 12, default_branch: 'main' })
       if (path === '/labels') return Response.json([{ name: 'bug' }])
+      if (path === '/issues' && options.method === 'GET' && largeIssueList) {
+        const params = new URL(url).searchParams
+        const page = Number(params.get('page'))
+        const size = Number(params.get('per_page'))
+        const offset = (page - 1) * size
+        const issues = Array.from({ length: Math.min(size, 500 - offset) }, (_, index) => ({
+          number: offset + index + 1, title: 'Issue ' + (offset + index + 1), state: 'open', body: '', labels: [],
+        }))
+        return Response.json(issues, { headers: offset + size < 500 ? { link: '<https://api.github.com/next>; rel="next"' } : {} })
+      }
       if (path === '/issues' && options.method === 'GET') return Response.json(items, { headers: { link: '<https://api.github.com/next>; rel="next"' } })
       if (path === '/issues' && options.method === 'POST') {
         writes++
@@ -92,6 +103,13 @@ let app = open()
 const post = (body, route = prefix) => app.inject({ method: 'POST', url: route + '/actions',
   payload: { key: randomUUID(), confirmed: true, ...body } })
 try {
+  largeIssueList = true
+  const pages = await Promise.all(Array.from({ length: 17 }, (_, index) =>
+    app.inject(prefix + '?page=' + (index + 1)).then(response => response.json())))
+  assert.deepEqual(pages.flatMap(page => page.issues.map(issue => issue.number)), Array.from({ length: 500 }, (_, i) => i + 1))
+  assert.ok(pages.slice(0, -1).every(page => page.hasNext))
+  assert.equal(pages.at(-1).hasNext, false)
+  largeIssueList = false
   const list = (await app.inject(prefix)).json()
   assert.equal(list.writable, true)
   assert.equal(list.hasNext, true)

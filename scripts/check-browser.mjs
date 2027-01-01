@@ -589,6 +589,22 @@ try {
   assert.deepEqual(runRequest, { key: jobKey, fingerprint: 'c'.repeat(64), base: 'b'.repeat(40), confirmed: true })
   console.log('PASS: mobile Issue-Vorschau, explizite Bestätigung und Navigation zum Lauf')
 
+  await navigation.getByRole('link', { name: 'Einstellungen', exact: true }).tap()
+  const backups = page.getByRole('region', { name: 'Datensicherung' })
+  await backups.getByText('Es liegt noch kein Sicherungsstatus vor.').waitFor()
+  const backupPath = join(data, 'backup-status.json')
+  const refreshBackup = backups.getByRole('button', { name: 'Sicherungsstatus aktualisieren' })
+  await writeFile(backupPath, JSON.stringify({
+    state: 'failed', finishedAt: '2027-01-01T10:00:00Z', path: 'private-test-field',
+  }))
+  await refreshBackup.tap()
+  await backups.getByRole('alert').getByText(/Letzte Sicherung fehlgeschlagen/).waitFor()
+  const failedBackup = await (await page.request.get(origin + '/api/maintenance/backup')).json()
+  assert.deepEqual(failedBackup, { backup: { state: 'failed', finishedAt: '2027-01-01T10:00:00.000Z' } })
+  await writeFile(backupPath, JSON.stringify({ state: 'success', finishedAt: '2027-01-01T10:05:00Z' }))
+  await refreshBackup.tap()
+  await backups.getByRole('status').getByText(/Letzte Sicherung erfolgreich/).waitFor()
+
   let releaseActivity
   const pausedActivity = new Promise(resolve => { releaseActivity = resolve })
   await page.route('**/api/runs', async route => {

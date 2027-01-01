@@ -46,6 +46,31 @@ operation=$1
 shift
 case "$operation" in
   backup)
+    temporary=
+    status_file=
+    if [[ "${DEVPILOT_RECORD_BACKUP_STATUS:-0}" == 1 && -d "${1:-}" ]]; then
+      status_file="$(realpath -- "$1")/backup-status.json"
+      [[ $status_file != /backup-status.json ]] || usage
+    fi
+    finish_backup() {
+      local result=$1 state stage
+      if [[ -n $temporary ]]; then rm -f -- "$temporary" || true; fi
+      if [[ -n $status_file ]]; then
+        state=failed
+        if [[ $result == 0 ]]; then state=success; fi
+        if stage=$(mktemp --tmpdir="$(dirname -- "$status_file")" .devpilot-backup-status.XXXXXX); then
+          if ! printf '{"state":"%s","finishedAt":"%s"}\n' "$state" "$(date -u +%FT%TZ)" >"$stage" ||
+             ! mv -fT -- "$stage" "$status_file"; then
+            rm -f -- "$stage" || true
+            printf '%s\n' 'WARN: backup status could not be recorded' >&2
+          fi
+        else
+          printf '%s\n' 'WARN: backup status could not be recorded' >&2
+        fi
+      fi
+      exit "$result"
+    }
+    trap 'finish_backup "$?"' EXIT
     [[ $# == 3 && -d $1 && -r $3 ]] || usage
     source_path=$(realpath -- "$1")
     archive=$(realpath -m -- "$2")
@@ -56,7 +81,6 @@ case "$operation" in
     bytes=$(du -sb -- "$source_path" | cut -f1)
     need_space "$parent" "$((bytes + 64 * 1024 * 1024))"
     temporary=$(mktemp --tmpdir="$parent" .devpilot-encrypted.XXXXXX)
-    trap 'rm -f -- "$temporary"' EXIT
     tar -czf - -C "$source_path" . | age --encrypt -R "$recipient_file" > "$temporary"
     ln -- "$temporary" "$archive"
     printf 'PASS: encrypted archive created\n'

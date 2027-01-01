@@ -43,7 +43,7 @@ let emptyRepository = false
 let githubOffline = false
 function register(app) {
   registerGitHub(app, {
-    directory, token: marker, allowed: new Set(['owner/private', ...Array.from({ length: 13 }, (_, index) => 'owner/repo-' + String(index).padStart(2, '0'))]),
+    directory, token: marker, allowed: new Set(['owner/private', ...Array.from({ length: 99 }, (_, index) => 'owner/repo-' + String(index).padStart(2, '0'))]),
     projectExists: id => id === 'project' || id === 'other',
     repository: () => ({ slug: 'owner/private', base: 'main', remoteId: 5 }),
     workspace: id => id === 'workspace' ? { projectId: 'project' } : undefined,
@@ -105,13 +105,12 @@ try {
   assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'https://other.invalid/repo' } })).statusCode, 400)
   assert.equal((await app.inject('/api/github/repositories?search=private')).json().repositories[0].id, 5)
   assert.equal((await app.inject('/api/github/repositories/owner/private/branches')).json().hasNext, true)
-  const firstPage = (await app.inject('/api/github/repositories')).json()
-  const secondPage = (await app.inject('/api/github/repositories?page=2')).json()
-  assert.equal(firstPage.repositories.length, 12)
-  assert.equal(firstPage.hasNext, true)
-  assert.deepEqual(secondPage.repositories.map(repo => repo.slug), ['owner/repo-11', 'owner/repo-12'])
-  assert.equal(secondPage.hasNext, false)
-  assert.ok(!JSON.stringify([firstPage, secondPage]).includes(marker))
+  const repositoryPages = await Promise.all(Array.from({ length: 9 }, (_, index) =>
+    app.inject('/api/github/repositories?page=' + (index + 1)).then(response => response.json())))
+  assert.deepEqual(repositoryPages.map(page => page.repositories.length), [12, 12, 12, 12, 12, 12, 12, 12, 4])
+  assert.deepEqual(repositoryPages.map(page => page.hasNext), [true, true, true, true, true, true, true, true, false])
+  assert.equal(new Set(repositoryPages.flatMap(page => page.repositories.map(repo => repo.slug))).size, 100)
+  assert.ok(!JSON.stringify(repositoryPages).includes(marker))
   const pick = sha => app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'owner/private', branch: 'feature', sha, remoteId: 5 } })
   const stale = await pick('b'.repeat(40))
   assert.equal(stale.statusCode, 409)

@@ -380,4 +380,7 @@ time bash infrastructure/raspberry-pi/data-backup.sh restore \
   /pfad/zum/getrennten/medium/devpilot-backup.key
 ```
 
+Für die Anzeige unter **Einstellungen → Datensicherung** setze auf dem Raspberry Pi beim oben gezeigten Backup-Aufruf das Präfix DEVPILOT_RECORD_BACKUP_STATUS=1. Das Skript schreibt Ergebnis und UTC-Zeitpunkt atomar in backup-status.json im DevPilot-Datenverzeichnis. Nach dem Wiederanlauf zeigt die App den letzten Versuch an. Die Meldung wird in der geöffneten App angezeigt.
+
+
 Restore nur mit einem vertrauenswürdigen Archiv in ein neues Ziel ausführen. Bei Rootless Docker danach die gemappte Projekt-UID und den Schreibzugriff auf Testdateien prüfen. Den Restore als separaten Stack starten und Projektliste, Session und eine vorher nicht committete Datei vergleichen. Für RPO den Zeitpunkt der letzten verifizierten Sicherung erfassen. Für RTO von Beginn des Restores bis zur erfolgreichen Anmeldung und Projektprüfung messen. Backups werden in 2.0 manuell vor Updates und nach wichtigen Änderungen erstellt. Als Aufbewahrungsregel die letzten drei verifizierten Sicherungen behalten und die Sicherung vor einem Update bis zur Entscheidung über den Rollback zusätzlich aufbewahren. Alte Archive erst nach einer erfolgreichen Prüfung der verbleibenden Archive manuell entfernen. DevPilot richtet keinen automatischen Zeitplan ein und löscht keine vorhandenen Sicherungen.

@@ -95,6 +95,22 @@ app.get("/api/health", async () => {
 });
 
 const dataDirectory = process.env.DEVPILOT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url))
+
+app.get('/api/maintenance/backup', async (_request, reply) => {
+  try {
+    const status = JSON.parse(readFileSync(join(dataDirectory, 'backup-status.json'), 'utf8')) as {
+      state?: unknown; finishedAt?: unknown
+    } | null
+    if (!status || (status.state !== 'success' && status.state !== 'failed') ||
+        typeof status.finishedAt !== 'string' || !Number.isFinite(Date.parse(status.finishedAt))) {
+      return reply.code(503).send({ message: 'Der letzte Sicherungsstatus ist ungültig.' })
+    }
+    return { backup: { state: status.state, finishedAt: new Date(status.finishedAt).toISOString() } }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { backup: null }
+    return reply.code(503).send({ message: 'Der Sicherungsstatus konnte nicht gelesen werden.' })
+  }
+})
 const agentNetwork = process.env.DEVPILOT_AGENT_NETWORK
 const projectIdentity = {
   uid: Number(process.env.DEVPILOT_PROJECT_UID ?? 1000),
