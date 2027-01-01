@@ -298,7 +298,9 @@ bash infrastructure/raspberry-pi/preflight.sh \
   "$DEVPILOT_RELEASE_COMMIT" "$DEVPILOT_DATA_DIR" "$DEVPILOT_PUBLIC_ORIGIN" update
 ```
 
-Der Preflight vergleicht den sauberen Git-Checkout und prüft ARM64, Rootless Docker, Tailscale, freien Speicher und Inodes. Ein gebautes OCI-Artefakt separat gegen seinen freigegebenen Image-Digest prüfen. Die Git-SHA bestätigt den Quellstand. Für eine Freigabe mit Offline-Images zusätzlich das Archiv und seine Image-IDs erfassen. Die beiden folgenden Beispiel-Image-Tags beim Build vergeben und für den Zielstack in einem eigenen Compose-Override eintragen. Dazu gehören auch die tatsächlich aktivierten Gateway- und Projekt-Runtime-Images.
+Der Preflight vergleicht den sauberen Git-Checkout und prüft ARM64, Rootless Docker, Tailscale, freien Speicher und Inodes. Ein gebautes OCI-Artefakt separat gegen seinen freigegebenen Image-Digest prüfen. Die Git-SHA bestätigt den Quellstand. Für eine Freigabe mit Offline-Images zusätzlich das Archiv und seine Image-IDs erfassen. Die Dockerfiles fixieren die öffentlichen Basis-Images per Multiarch-Digest. Bei einem Update den Tag und den zugehörigen Digest zusammen prüfen und Linux ARM64 sowie Linux AMD64 im Manifest kontrollieren. Debian-Pakete aus apt werden beim Build weiterhin aus den Paketquellen aufgelöst. Für die spätere Installation deshalb die geprüften Ausgabe-Images aus dem Release-Archiv verwenden.
+
+Die beiden folgenden Beispiel-Image-Tags beim Build vergeben und für den Zielstack in einem eigenen Compose-Override eintragen. Dazu gehören auch die tatsächlich aktivierten Gateway- und Projekt-Runtime-Images.
 
 **Pi, auf dem ARM64-Buildhost im sauberen Release-Checkout ausführen.**
 
