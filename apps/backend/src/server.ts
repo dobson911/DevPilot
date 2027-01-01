@@ -17,6 +17,7 @@ import { createClaudeAgent } from './claude-agent.js'
 import { assertRootlessDocker, createProjectRuntime } from './project-runtime.js'
 import { openProjects, projectIdPattern } from './projects.js'
 import { registerProjectFiles } from './project-file-routes.js'
+import { readProjectBytes } from './project-files.js'
 import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
 import { registerProjectNotifications } from './project-notifications.js'
@@ -280,7 +281,25 @@ const checkArguments = { type: 'array', minItems: 1, maxItems: 32, items: { type
 app.get<{ Params: { id: string } }>('/api/projects/:id/checks', async (request, reply) => {
   const { id } = request.params
   if (!projectIdPattern.test(id) || !projects.get(id)) return reply.code(404).send({ message: 'Projekt nicht gefunden.' })
-  return { commands: projects.checks(id), available: Boolean(terminalRuntime) }
+  const commands = projects.checks(id)
+  const suggestions: Record<string, string[]> = {}
+  if (projects.toolchain(id) === 'node24' && checkNames.some(name => !commands[name])) {
+    try {
+      const file = await readProjectBytes(projects.directory, id, 'package.json', 64 * 1024)
+      const manifest: unknown = JSON.parse(file.toString('utf8'))
+      if (manifest && typeof manifest === 'object' && 'scripts' in manifest &&
+          (!('packageManager' in manifest) || (typeof manifest.packageManager === 'string' && manifest.packageManager.startsWith('npm@')))) {
+        const scripts = manifest.scripts
+        if (scripts && typeof scripts === 'object' && !Array.isArray(scripts)) {
+          for (const name of checkNames) {
+            const script = (scripts as Record<string, unknown>)[name]
+            if (!commands[name] && typeof script === 'string' && script.trim()) suggestions[name] = ['npm', 'run', name]
+          }
+        }
+      }
+    } catch { /* Missing, invalid or inaccessible manifests do not provide suggestions. */ }
+  }
+  return { commands, suggestions, available: Boolean(terminalRuntime) }
 })
 app.put<{ Params: { id: string }; Body: Record<string, string[]> }>('/api/projects/:id/checks', {
   schema: { body: { type: 'object', additionalProperties: false,
