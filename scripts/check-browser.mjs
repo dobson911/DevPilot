@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -156,7 +156,17 @@ try {
   await openFiles.getByRole('button', { name: 'public/index.html' }).tap()
   assert.equal(await preview.locator('.cm-content:visible').textContent(), '<p>Stale text</p>')
   await writeFile(index, '<!doctype html><title>Fixture</title><p>Concurrent update</p>')
+  const conflictResponse = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === '/api/projects/' + id + '/file')
   await preview.getByRole('button', { name: 'Speichern' }).tap()
+
+  const conflict = await conflictResponse
+  const conflictBody = await conflict.json()
+  assert.equal(conflict.status(), 409)
+  assert.equal(conflictBody.code, 'FILE_CHANGED')
+  assert.ok(conflictBody.requestId)
+  assert.equal(conflictBody.requestId, conflict.headers()['x-request-id'])
+  assert.match(await readFile(index, 'utf8'), /Concurrent update/)
   await preview.getByRole('alert').getByText('Die Datei wurde geändert.', { exact: false }).waitFor()
   await preview.getByRole('button', { name: 'Entwurf verwerfen und neu laden' }).tap()
   await preview.getByText('Concurrent update', { exact: false }).waitFor()
@@ -164,6 +174,32 @@ try {
   await preview.locator('.cm-content:visible').fill('<!doctype html><title>Fixture</title><body>Edited preview<script src="app.js"></script></body>')
   await preview.getByRole('button', { name: 'Speichern' }).tap()
   await preview.getByText('Datei gespeichert.').waitFor()
+
+  const search = files.getByLabel('Dateiname suchen')
+  await search.fill('app.js')
+  await files.getByRole('button', { name: 'Suchen', exact: true }).tap()
+  await files.getByRole('button', { name: 'public/app.js', exact: true }).tap()
+  await preview.getByText('document.body.dataset.loaded', { exact: false }).waitFor()
+  await preview.getByRole('button', { name: 'Datei bearbeiten' }).tap()
+  await preview.locator('.cm-content:visible .cm-line span').first().waitFor()
+  await preview.getByRole('button', { name: 'Abbrechen', exact: true }).tap()
+
+  await files.getByLabel('Relativer Pfad der neuen Datei').fill('public/browser-created.txt')
+  await files.getByRole('button', { name: 'Datei erstellen', exact: true }).tap()
+  await preview.getByText('Diese Datei ist leer.').waitFor()
+  page.once('dialog', dialog => dialog.accept('public/browser-renamed.txt'))
+  await preview.getByRole('button', { name: 'Umbenennen', exact: true }).tap()
+  await openFiles.getByRole('button', { name: 'public/browser-renamed.txt' }).waitFor()
+  assert.equal(await openFiles.getByRole('button', { name: 'public/browser-created.txt' }).count(), 0)
+  const removeFile = preview.getByRole('button', { name: 'Löschen', exact: true })
+  page.once('dialog', dialog => dialog.dismiss())
+  await removeFile.tap()
+  assert.equal((await page.request.get(origin + '/api/projects/' + id + '/file?path=public%2Fbrowser-renamed.txt')).status(), 200)
+  page.once('dialog', dialog => dialog.accept())
+  await removeFile.tap()
+  await openFiles.getByRole('button', { name: 'public/browser-renamed.txt' }).waitFor({ state: 'detached' })
+  assert.equal((await page.request.get(origin + '/api/projects/' + id + '/file?path=public%2Fbrowser-renamed.txt')).status(), 404)
+  console.log('PASS: editor search, syntax tokens, file tabs, save conflict, create, rename and confirmed deletion')
 
   const runs = page.getByRole('region', { name: 'Live-Ausgabe' })
   const tools = page.getByRole('navigation', { name: 'Projektwerkzeuge' })
@@ -293,7 +329,7 @@ try {
       } })
     }
     return route.fulfill({ json: {
-      branch: 'devpilot/' + 'a'.repeat(48), commit: reviewCommit, pendingPush: pushPending, pull: null, checks: [],
+      branch: 'devpilot/' + reviewWorkspace, commit: reviewCommit, pendingPush: pushPending, pull: null, checks: [],
       writable: githubAccess === 'ok',
     } })
   })
@@ -340,6 +376,44 @@ try {
   await projectTabs.getByRole('link', { name: 'Git', exact: true }).tap()
   await page.goBack()
   await runs.getByRole('heading', { name: 'Live-Ausgabe' }).waitFor()
+
+  const linkedDirectory = join(data, 'projects', '.worktrees', reviewWorkspace, reviewWorkspace)
+  await mkdir(join(linkedDirectory, 'public'), { recursive: true })
+  await writeFile(join(linkedDirectory, 'public', 'index.html'), 'Linked workspace version')
+  const workspaceDb = new DatabaseSync(join(data, 'devpilot.sqlite'), { timeout: 5000 })
+  try {
+    workspaceDb.prepare('INSERT INTO project_workspaces (id, project_id, session_id, ready) VALUES (?, ?, ?, 1)')
+      .run(reviewWorkspace, id, troubleshooting)
+  } finally { workspaceDb.close() }
+  const conversationsPath = '**/api/projects/' + id + '/conversations'
+  await page.route(conversationsPath, async route => {
+    const response = await route.fetch()
+    const listing = await response.json()
+    const conversations = listing.conversations.map(session => session.id === troubleshooting
+      ? { ...session, workspaceId: reviewWorkspace } : session)
+    return route.fulfill({ response, json: { worktreesAvailable: true, conversations } })
+  })
+  const projectPath = origin + '/#/projekte/' + id
+  await page.goto(projectPath + '?session=' + troubleshooting)
+  await runs.getByText('Branch devpilot/' + reviewWorkspace, { exact: true }).waitFor()
+  assert.equal(await sessionSelect.inputValue(), troubleshooting)
+  await projectTabs.getByRole('link', { name: 'Dateien', exact: true }).tap()
+  await files.getByRole('button', { name: 'public', exact: true }).tap()
+  await files.getByRole('button', { name: 'index.html', exact: true }).tap()
+  await preview.getByText('Linked workspace version').waitFor()
+  await projectTabs.getByRole('link', { name: 'Git', exact: true }).tap()
+  const remote = page.getByRole('region', { name: 'GitHub', exact: true })
+  await remote.getByText('fixture/private', { exact: true }).waitFor()
+  await remote.getByText('devpilot/' + reviewWorkspace, { exact: true }).waitFor()
+  await page.goBack()
+  await preview.getByText('Linked workspace version').waitFor()
+  await page.goto(projectPath + '?tab=dateien&session=' + dashboardSession)
+  await files.getByRole('button', { name: 'public', exact: true }).tap()
+  await files.getByRole('button', { name: 'index.html', exact: true }).tap()
+  await preview.getByText('Edited preview', { exact: false }).waitFor()
+  assert.equal(await preview.getByText('Linked workspace version').count(), 0)
+  await page.unroute(conversationsPath)
+  console.log('PASS: session deep link, linked workspace files, GitHub branch and browser back navigation')
 
   const gitFixture = { id: 8, slug: 'fixture/private', defaultBranch: 'main', private: true }
   let catalogOffline = true
