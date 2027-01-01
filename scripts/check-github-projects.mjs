@@ -19,6 +19,11 @@ let checksForbidden = false
 let remoteSha = commit
 let pushFailure
 let remoteUnavailable = false
+let repositoryId = 5
+let repositorySlug = 'owner/private'
+let pushAllowed = true
+let moved = false
+let requestsToGitHub = 0
 function register(app) {
   registerGitHub(app, {
     directory, token: 'fixture-only', allowed: new Set(['owner/private']),
@@ -41,10 +46,13 @@ function register(app) {
     },
     fetchGitHub: async (url, options) => {
       const link = new URL(String(url))
+      requestsToGitHub++
+      assert.equal(options.redirect, 'manual')
       assert.equal(link.hostname, 'api.github.com')
       const privateRepo = link.pathname.includes('/private')
       assert.equal(options.headers.Authorization, privateRepo ? 'Bearer fixture-only' : undefined)
       if (authFailure) return new Response('', { status: authFailure })
+      if (moved) return new Response(null, { status: 301, headers: { Location: 'https://api.github.com/repos/owner/renamed' } })
       if (link.pathname.endsWith('/branches')) return Response.json([{ name: 'feature', commit: { sha: commit }, protected: true }], { headers: { link: '<https://api.github.com/next>; rel="next"' } })
       if (options.method === 'POST') {
         assert.deepEqual(JSON.parse(options.body), { title: 'Review', head: branchName, base: 'main', draft: true })
@@ -58,7 +66,7 @@ function register(app) {
         assert.match(link.pathname, new RegExp(commit))
         return Response.json({ check_runs: [{ name: 'CI', status: 'completed', conclusion: 'success' }] })
       }
-      return Response.json({ id: 5, full_name: privateRepo ? 'owner/private' : 'owner/public', private: privateRepo, size: 15, default_branch: 'main' })
+      return Response.json({ id: repositoryId, full_name: privateRepo ? repositorySlug : 'owner/public', private: privateRepo, size: 15, default_branch: 'main', permissions: { push: pushAllowed } })
     },
   })
 }
@@ -109,15 +117,48 @@ try {
   assert.equal(restricted.statusCode, 200)
   assert.deepEqual(restricted.json().pull, visible)
   assert.deepEqual(restricted.json().checks, [])
-  for (const status of [401, 403, 429]) {
+  for (const status of [401, 403, 404, 429]) {
     authFailure = status
     const before = calls.length
     const refused = await publish('push')
-    assert.equal(refused.statusCode, 422)
-    assert.match(refused.body, new RegExp('HTTP ' + status))
+    assert.equal(refused.statusCode, status === 429 ? 422 : 403)
+    if (status === 429) assert.match(refused.body, /HTTP 429/)
+    else assert.equal(refused.json().code, 'GITHUB_ACCESS_CHANGED')
     assert.equal(calls.length, before)
   }
   authFailure = 0
+
+  const writesBefore = calls.length
+  for (const change of ['redirect', 'renamed', 'replacement']) {
+    moved = change === 'redirect'
+    repositorySlug = change === 'renamed' ? 'owner/renamed' : 'owner/private'
+    repositoryId = change === 'replacement' ? 99 : 5
+    const requestsBefore = requestsToGitHub
+    const status = await app.inject(url)
+    assert.equal(status.statusCode, 409)
+    assert.equal(status.json().code, 'GITHUB_REPOSITORY_CHANGED')
+    assert.equal((await publish('push')).json().code, 'GITHUB_REPOSITORY_CHANGED')
+    assert.equal((await publish('draft')).json().code, 'GITHUB_REPOSITORY_CHANGED')
+    assert.equal(requestsToGitHub - requestsBefore, 3)
+    const importAttempt = await pick(commit)
+    assert.equal(importAttempt.statusCode, 409)
+    assert.equal(calls.length, writesBefore)
+  }
+  repositoryId = 5
+  repositorySlug = 'owner/private'
+  pushAllowed = false
+  const readOnly = await app.inject(url)
+  assert.equal(readOnly.statusCode, 200)
+  assert.equal(readOnly.json().writable, false)
+  assert.deepEqual(readOnly.json().pull, visible)
+  for (const action of ['push', 'draft']) {
+    const refused = await publish(action)
+    assert.equal(refused.statusCode, 403)
+    assert.equal(refused.json().code, 'GITHUB_ACCESS_CHANGED')
+  }
+  assert.equal(calls.length, writesBefore)
+  pushAllowed = true
+  assert.equal((await app.inject(url)).json().writable, true)
 
   const pushCount = () => calls.filter(call => call.args[0] === 'push').length
   for (const [failure, actualHead] of [
@@ -160,7 +201,7 @@ try {
   assert.equal((await publish('push')).json().code, 'PUSH_RECOVERY_REQUIRED')
   assert.deepEqual((await publish('reconcile')).json(), { sha: commit, published: true })
   assert.equal(pushCount(), beforeCrash)
-  console.log('PASS: protected and divergent branches, auth errors, rate limits and persistent push reconciliation without replay')
+  console.log('PASS: remote rename, replacement and revoked access; protected refs, rate limits and push recovery without replay')
 } finally {
   await app.close()
   await rm(directory, { force: true, recursive: true })
