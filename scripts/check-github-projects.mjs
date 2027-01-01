@@ -7,9 +7,22 @@ import { fileURLToPath } from 'node:url'
 import Fastify from 'fastify'
 import { registerGitHub } from '../apps/backend/dist/github-projects.js'
 
+import { Writable } from 'node:stream'
+
 const crashProbe = process.argv[2] === '--crash-during-push'
 const directory = crashProbe ? process.argv[3] : await mkdtemp(join(tmpdir(), 'devpilot-github-'))
-let app = Fastify()
+const marker = 'devpilot-github-test-sentinel'
+const encodedMarker = Buffer.from('x-access-token:' + marker).toString('base64')
+const log = []
+const responseBodies = []
+function createApp() {
+  const instance = Fastify({ logger: { stream: new Writable({
+    write(chunk, _encoding, done) { log.push(String(chunk)); done() },
+  }) } })
+  instance.addHook('onSend', async (_request, _reply, payload) => { responseBodies.push(String(payload)) })
+  return instance
+}
+let app = createApp()
 const commit = 'a'.repeat(40)
 const branchName = 'devpilot/00000000-0000-4000-8000-000000000022'
 const calls = []
@@ -18,6 +31,7 @@ let authFailure = 0
 let checksForbidden = false
 let remoteSha = commit
 let pushFailure
+let cloneFailure = false
 let remoteUnavailable = false
 let repositoryId = 5
 let repositorySlug = 'owner/private'
@@ -29,7 +43,7 @@ let emptyRepository = false
 let githubOffline = false
 function register(app) {
   registerGitHub(app, {
-    directory, token: 'fixture-only', allowed: new Set(['owner/private']),
+    directory, token: marker, allowed: new Set(['owner/private', ...Array.from({ length: 13 }, (_, index) => 'owner/repo-' + String(index).padStart(2, '0'))]),
     projectExists: id => id === 'project' || id === 'other',
     repository: () => ({ slug: 'owner/private', base: 'main', remoteId: 5 }),
     workspace: id => id === 'workspace' ? { projectId: 'project' } : undefined,
@@ -38,8 +52,9 @@ function register(app) {
     branch: async (_id, expected) => ({ branch: branchName, commit, ...(expected ? { bundle: 'YQ==' } : {}) }),
     runGit: async (_directory, args, token) => {
       calls.push({ args, token })
+      if (cloneFailure && args[0] === 'clone') throw new Error(marker + ' ' + encodedMarker)
       if (args[0] === 'ls-remote') {
-        assert.equal(token, 'fixture-only')
+        assert.equal(token, marker)
         if (remoteUnavailable) throw new Error('Remote offline')
         return remoteSha ? remoteSha + '\trefs/heads/' + branchName : ''
       }
@@ -52,8 +67,8 @@ function register(app) {
       requestsToGitHub++
       assert.equal(options.redirect, 'manual')
       assert.equal(link.hostname, 'api.github.com')
-      const privateRepo = link.pathname.includes('/private')
-      assert.equal(options.headers.Authorization, privateRepo ? 'Bearer fixture-only' : undefined)
+      const privateRepo = !link.pathname.endsWith('/public')
+      assert.equal(options.headers.Authorization, privateRepo ? 'Bearer ' + marker : undefined)
       if (githubOffline) throw new TypeError('Fixture DNS/network failure')
       if (authFailure) return new Response('', { status: authFailure })
       if (moved) return new Response(null, { status: 301, headers: { Location: 'https://api.github.com/repos/owner/renamed' } })
@@ -70,7 +85,7 @@ function register(app) {
         assert.match(link.pathname, new RegExp(commit))
         return Response.json({ check_runs: [{ name: 'CI', status: 'completed', conclusion: 'success' }] })
       }
-      return Response.json({ id: repositoryId, full_name: privateRepo ? repositorySlug : 'owner/public', private: privateRepo, size: emptyRepository ? 0 : 15, default_branch: 'main', permissions: { push: pushAllowed } })
+      return Response.json({ id: repositoryId, full_name: link.pathname.includes('/private') ? repositorySlug : link.pathname.slice('/repos/'.length), private: privateRepo, size: emptyRepository ? 0 : 15, default_branch: 'main', permissions: { push: pushAllowed } })
     },
   })
 }
@@ -86,6 +101,13 @@ try {
   assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'https://other.invalid/repo' } })).statusCode, 400)
   assert.equal((await app.inject('/api/github/repositories?search=private')).json().repositories[0].id, 5)
   assert.equal((await app.inject('/api/github/repositories/owner/private/branches')).json().hasNext, true)
+  const firstPage = (await app.inject('/api/github/repositories')).json()
+  const secondPage = (await app.inject('/api/github/repositories?page=2')).json()
+  assert.equal(firstPage.repositories.length, 12)
+  assert.equal(firstPage.hasNext, true)
+  assert.deepEqual(secondPage.repositories.map(repo => repo.slug), ['owner/repo-11', 'owner/repo-12'])
+  assert.equal(secondPage.hasNext, false)
+  assert.ok(!JSON.stringify([firstPage, secondPage]).includes(marker))
   const pick = sha => app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'owner/private', branch: 'feature', sha, remoteId: 5 } })
   const stale = await pick('b'.repeat(40))
   assert.equal(stale.statusCode, 409)
@@ -117,7 +139,12 @@ try {
     assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo } })).statusCode, 201)
   }
   assert.equal(calls.find(call => call.args.includes('https://github.com/owner/public.git')).token, undefined)
-  assert.equal(calls.find(call => call.args.includes('https://github.com/owner/private.git')).token, 'fixture-only')
+  assert.equal(calls.find(call => call.args.includes('https://github.com/owner/private.git')).token, marker)
+  cloneFailure = true
+  const refusedClone = await pick(commit)
+  assert.equal(refusedClone.statusCode, 422)
+  assert.equal(importCount, 3)
+  cloneFailure = false
   const url = '/api/projects/project/github/workspace'
   const submit = (target, sha = commit) => app.inject({ method: 'POST', url: target,
     payload: { title: 'Review', commit: sha, confirmed: true } })
@@ -199,7 +226,7 @@ try {
     assert.equal((await publish('push')).json().code, 'PUSH_RECOVERY_REQUIRED')
     assert.equal(pushCount(), before + 1)
     await app.close()
-    app = Fastify()
+    app = createApp()
     register(app)
     assert.equal((await app.inject(url)).json().pendingPush, true)
     assert.equal((await publish('push')).json().code, 'PUSH_RECOVERY_REQUIRED')
@@ -222,12 +249,20 @@ try {
   assert.equal(interrupted.stderr.toString(), '')
   if (process.platform === 'win32') assert.equal(interrupted.status, 1)
   else assert.equal(interrupted.signal, 'SIGKILL')
-  app = Fastify()
+  app = createApp()
   register(app)
   assert.equal((await app.inject(url)).json().pendingPush, true)
   assert.equal((await publish('push')).json().code, 'PUSH_RECOVERY_REQUIRED')
   assert.deepEqual((await publish('reconcile')).json(), { sha: commit, published: true })
   assert.equal(pushCount(), beforeCrash)
+  for (const secret of [marker, encodedMarker]) {
+    assert.equal(log.some(line => line.includes(secret)), false, 'GitHub token exposed in request logs')
+    assert.equal(responseBodies.some(body => body.includes(secret)), false, 'GitHub token exposed in API response')
+    assert.equal(calls.some(call => call.args.some(arg => arg.includes(secret))), false, 'GitHub token exposed in Git arguments')
+  }
+  assert.ok(calls.filter(call => ['checkout', 'ls-tree', 'rev-parse'].includes(call.args[0]))
+    .every(call => call.token === undefined))
+  console.log('PASS: repository pagination and test token absent from request logs, API responses and Git arguments')
   console.log('PASS: remote rename, replacement and revoked access; protected refs, rate limits and push recovery without replay')
 } finally {
   await app.close()
