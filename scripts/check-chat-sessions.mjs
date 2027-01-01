@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import Fastify from 'fastify'
+import { createHostMemoryCheck } from '../apps/backend/dist/host-memory.js'
 import { createProjectLocks } from '../apps/backend/dist/project-locks.js'
 import { registerProjectFiles } from '../apps/backend/dist/project-file-routes.js'
 import { registerRunEvents } from '../apps/backend/dist/run-events.js'
@@ -25,6 +26,12 @@ db.exec(`
 `)
 db.close()
 
+const mib = 1024 * 1024
+let availableHostRam = 768 * mib
+const memoryCheck = createHostMemoryCheck(undefined, () => availableHostRam)
+assert.throws(() => createHostMemoryCheck('0'), /positive ganze Zahl/)
+assert.equal(createHostMemoryCheck('768', () => undefined)()?.code, 'HOST_MEMORY_UNKNOWN')
+assert.equal(memoryCheck(), undefined)
 const prompts = []
 const attached = new Map()
 const agentWorkspaces = []
@@ -83,7 +90,7 @@ function open() {
       if (remove) attached.delete(key)
       else attached.set(key, 'fixture-worktree')
     },
-  })
+  }, undefined, undefined, memoryCheck)
   return app
 }
 
@@ -118,6 +125,12 @@ try {
   assert.deepEqual((await request('GET', '/api/projects/multi/conversations', 200)).conversations.map(item => item.title),
     ['Second title', 'First title'])
 
+  availableHostRam = 768 * mib - 1
+  const refusedAgent = await start('legacy', 'Must not start under memory pressure', 503)
+  assert.equal(refusedAgent.code, 'HOST_MEMORY_LOW')
+  assert.equal((await request('POST', '/api/projects/alpha/checks/test/runs', 503)).code, 'HOST_MEMORY_LOW')
+  assert.equal((await request('GET', runs + '/latest', 200)).run.id, 'old-run')
+  availableHostRam = 768 * mib
   await request('POST', sessions, 400, { title: '   ' })
   const { conversation: separate } = await request('POST', sessions, 201, { title: 'Separate task' })
   const other = sessions + '/' + separate.id
@@ -259,10 +272,21 @@ try {
   await app.close()
   app = open()
   assert.equal((await request('GET', runs + '/' + blocker.id, 200)).run.status, 'recovery_required')
+  availableHostRam = 0
   await request('POST', recoveryPath, 200, { confirmed: true })
   await request('POST', recoveryPath, 409, { confirmed: true })
   assert.equal((await request('GET', runs + '/' + blocker.id + '/retry-draft', 200)).prompt, 'wait for cancellation')
   assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'queued')
+  await delay(1100)
+  assert.equal((await request('GET', runs + '/' + kept.id, 200)).run.status, 'queued')
+  assert.equal(prompts.some(prompt => prompt.endsWith('Persisted queue item')), false)
+  const waitingDb = new DatabaseSync(join(data, 'runs.sqlite'), { readOnly: true })
+  try {
+    const waiting = waitingDb.prepare("SELECT message FROM run_events WHERE run_id = ? AND type = 'log'").all(kept.id)
+    assert.equal(waiting.length, 1)
+    assert.match(waiting[0].message, /Host-RAM/)
+  } finally { waitingDb.close() }
+  availableHostRam = 768 * mib
   for (let attempt = 0; attempt < 100; attempt++) {
     if ((await request('GET', runs + '/' + kept.id, 200)).run.status === 'completed') break
     await delay(20)

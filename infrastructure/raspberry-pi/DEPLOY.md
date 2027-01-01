@@ -125,6 +125,12 @@ set +C
 Der verwaltete Schlüsselspeicher ist für den Gateway maßgeblich. Wenn ein Schlüssel in der App entfernt wird, sind neue Aufrufe für diesen Anbieter erst wieder möglich, nachdem ein neuer Schlüssel gespeichert wurde. Die Schlüsseldatei und verschlüsselte Datenbank getrennt sichern. Die Schlüsseldatei bei einer Wiederherstellung wiederverwenden.
 
 
+## RAM-Reserve für Projektaufträge
+
+Vor neuen Agentenaufträgen, Schnellaktionen, Terminal-Sitzungen, dynamischen Vorschauen und Deployments prüft das Backend den verfügbaren Host-RAM. Unter Linux zählt MemAvailable aus /proc/meminfo. Standard sind 768 MiB Reserve vor dem Start, passend zur Projektlaufzeit mit bis zu 512 MiB pro Container. Bei zu wenig RAM bleiben laufende Aufträge aktiv. Bereits eingereihte Agentenaufträge warten und starten eigenständig, sobald wieder genug RAM verfügbar ist.
+
+Die Schwelle lässt sich auf dem Raspberry Pi in der Compose-Umgebung mit DEVPILOT_MIN_AVAILABLE_RAM_MIB als positiver Ganzzahl in MiB setzen. Nach einer Änderung den Backend-Dienst über die vorhandene Compose-Konfiguration neu erstellen. Lesezugriffe, Stoppen und Wiederherstellen bleiben während einer RAM-Sperre zugänglich.
+
 ## Optionale Push-Benachrichtigungen
 
 Web Push benötigt die geschützte DevPilot-HTTPS-Adresse. Chrome/Android (FCM) und Firefox (Mozilla Push) werden unterstützt. Die Zustellung setzt ausgehenden HTTPS-Zugriff des Backends auf den jeweiligen Browser-Push-Dienst voraus.

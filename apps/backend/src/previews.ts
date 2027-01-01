@@ -1,3 +1,4 @@
+import type { HostMemoryCheck } from './host-memory.js'
 import { randomBytes } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import { Duplex } from 'node:stream'
@@ -24,6 +25,7 @@ export async function registerPreviews(app: FastifyInstance, options: {
   origin?: string
   appOrigin: string
   directory: string | ((id: string) => string)
+  checkHostMemory?: HostMemoryCheck
   projectExists(id: string): boolean
   deployment?: { active(projectId: string): string | undefined; isActive(releaseId: string): boolean; directory: string }
   startService?: (id: string, command: [string, ...string[]], port: number, signal: AbortSignal, connect: (value: PreviewConnector) => void) => Promise<void | { exitCode: number; timedOut: boolean }>
@@ -87,6 +89,8 @@ export async function registerPreviews(app: FastifyInstance, options: {
       if (service) return reply.code(409).send({ message: 'Es läuft bereits eine dynamische Vorschau.' })
       const { command, port: targetPort } = request.body
       if (command.some(item => item.includes('\0'))) return reply.code(400).send({ message: 'Ungültiges Kommando.' })
+      const memoryBlock = options.checkHostMemory?.()
+      if (memoryBlock) return reply.code(503).send(memoryBlock)
       const stop = new AbortController()
       const current: Service = { id, port: targetPort, stop }
       serviceErrors.delete(id)

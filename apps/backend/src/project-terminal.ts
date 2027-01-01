@@ -1,3 +1,4 @@
+import type { HostMemoryCheck } from './host-memory.js'
 import { PassThrough } from 'node:stream'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AcquireProject } from './project-locks.js'
@@ -5,6 +6,7 @@ import type { createProjectRuntime } from './project-runtime.js'
 
 type TerminalOptions = {
   runtime?: ReturnType<typeof createProjectRuntime>
+  checkHostMemory?: HostMemoryCheck
   projectExists(id: string): boolean
   authorized(request: FastifyRequest): boolean
   acquireProject: AcquireProject
@@ -25,6 +27,12 @@ export function registerProjectTerminal(app: FastifyInstance, options: TerminalO
     },
   }, (socket, request) => {
     const { id } = request.params
+    const memoryBlock = options.checkHostMemory?.()
+    if (memoryBlock) {
+      socket.send(JSON.stringify({ kind: 'output', text: memoryBlock.message + '\n' }))
+      socket.close(1013, 'Host memory unavailable')
+      return
+    }
     const release = acquireProject(id)
     if (!release) {
       socket.close(1008, 'Projekt ist belegt.')

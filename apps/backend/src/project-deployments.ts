@@ -1,3 +1,4 @@
+import type { HostMemoryCheck } from './host-memory.js'
 import type { FastifyInstance } from 'fastify'
 import type { AcquireProject } from './project-locks.js'
 import { openVersionedStore } from './sqlite-store.js'
@@ -43,6 +44,7 @@ export class DeploymentBuildFailure extends Error {
 }
 
 export async function registerDeployments(app: FastifyInstance, data: string, options: {
+  checkHostMemory?: HostMemoryCheck
   projectExists(id: string): boolean
   acquireProject: AcquireProject
   build?: (id: string, commit: string, target: string) => Promise<void>
@@ -101,6 +103,8 @@ export async function registerDeployments(app: FastifyInstance, data: string, op
     if (!options.projectExists(id) || !build) return reply.code(404).send({ message: 'Deployment nicht verfügbar.' })
     if (!lastVerified.all(id).some(value => value.sha === commit)) return reply.code(409).send({ message: 'Für diesen Commit fehlt ein erfolgreicher Build.' })
     if (background.size || Number(releaseCount.get(id)?.count) >= 30) return reply.code(409).send({ message: 'Ein Deployment läuft oder das Versionslimit ist erreicht.' })
+    const memoryBlock = options.checkHostMemory?.()
+    if (memoryBlock) return reply.code(503).send(memoryBlock)
     const unlock = options.acquireProject(id)
     if (!unlock) return reply.code(409).send({ message: 'Das Projekt wird gerade bearbeitet.' })
     const releaseId = randomUUID()

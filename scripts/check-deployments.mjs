@@ -11,9 +11,11 @@ const first = '1'.repeat(40)
 const second = '2'.repeat(40)
 const failure = '3'.repeat(40)
 let app
+let memoryBlocked = false
 async function open() {
   app = Fastify()
   return registerDeployments(app, data, {
+    checkHostMemory: () => memoryBlocked ? { code: 'HOST_MEMORY_LOW', message: 'Test fixture: low memory' } : undefined,
     projectExists: id => id === 'fixture',
     acquireProject: () => () => {},
     async build(_id, commit, target) {
@@ -38,6 +40,12 @@ try {
   let deployments = await open()
   assert.equal((await app.inject({ method: 'POST', url: api, payload: { commit: first } })).statusCode, 409)
   for (const sha of [first, second, failure]) deployments.verify('fixture', sha)
+  memoryBlocked = true
+  const refused = await app.inject({ method: 'POST', url: api, payload: { commit: first } })
+  assert.equal(refused.statusCode, 503)
+  assert.equal(refused.json().code, 'HOST_MEMORY_LOW')
+  assert.equal((await app.inject(api)).json().building, false)
+  memoryBlocked = false
   assert.equal((await publish(first)).active.sha, first)
   const updated = await publish(second)
   assert.equal(updated.active.sha, second)
