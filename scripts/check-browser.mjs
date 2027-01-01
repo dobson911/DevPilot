@@ -344,10 +344,14 @@ try {
   const gitFixture = { id: 8, slug: 'fixture/private', defaultBranch: 'main', private: true }
   let catalogOffline = true
   let catalogRequests = 0
+  const githubBrowserRequests = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/github/')) githubBrowserRequests.push(request)
+  })
   await page.route('**/api/github/repositories?*', route => {
     catalogRequests++
     return catalogOffline ? route.fulfill({ status: 502, json: { code: 'GITHUB_UNAVAILABLE' } })
-      : route.fulfill({ json: { repositories: [gitFixture], hasNext: false } })
+      : route.fulfill({ json: { repositories: new URL(route.request().url()).searchParams.get('page') === '2' ? [gitFixture, { id: 9, slug: 'fixture/other', defaultBranch: 'main', private: true }] : [{ id: 10, slug: 'fixture/first', defaultBranch: 'main', private: true }], hasNext: new URL(route.request().url()).searchParams.get('page') === '1' } })
   })
   let emptyRepository = true
   let featureSha = 'b'.repeat(40)
@@ -376,8 +380,25 @@ try {
   const failedCatalogRequests = catalogRequests
   catalogOffline = false
   await page.getByRole('button', { name: 'Erneut versuchen', exact: true }).tap()
-  await repository.tap()
+  await page.getByRole('button', { name: 'fixture/first', exact: true }).waitFor()
   assert.equal(catalogRequests, failedCatalogRequests + 1)
+  const nextRepositories = page.getByRole('button', { name: 'Weitere Repositories', exact: true })
+  const favoriteOther = page.getByRole('button', { name: 'Favorit: fixture/other', exact: true })
+  await nextRepositories.tap()
+  await favoriteOther.tap()
+  assert.equal(await favoriteOther.getAttribute('aria-pressed'), 'true')
+  await page.reload()
+  await nextRepositories.tap()
+  await favoriteOther.waitFor()
+  assert.equal(await favoriteOther.getAttribute('aria-pressed'), 'true')
+  const rows = page.getByRole('listitem').filter({ has: favoriteOther })
+  assert.equal(await rows.evaluate(row => row.previousElementSibling === null), true)
+  await favoriteOther.tap()
+  assert.equal(await favoriteOther.getAttribute('aria-pressed'), 'false')
+  await page.getByRole('button', { name: 'Vorherige Repositories', exact: true }).tap()
+  await page.getByRole('button', { name: 'fixture/first', exact: true }).waitFor()
+  await nextRepositories.tap()
+  await repository.tap()
   await page.getByText(/Das GitHub-Repository hat keine Branches/).waitFor()
   assert.equal(await importButton.isEnabled(), false)
   assert.deepEqual(importRequests, [])
@@ -406,6 +427,10 @@ try {
   assert.deepEqual(importRequests, ['b'.repeat(40), featureSha, featureSha].map(sha =>
     ({ repo: 'fixture/private', branch: 'feature', sha, remoteId: 8 })))
 
+  for (const request of githubBrowserRequests) {
+    assert.equal(await request.headerValue('authorization'), null)
+    assert.equal(new URL(request.url()).searchParams.has('token'), false)
+  }
   const issueFixture = { number: 7, title: 'Mobile Issue-Probe', state: 'open', body: 'Erwartete Aktion: ' + 'Eine ausfuehrliche Issue-Beschreibung mit mehreren Woertern. '.repeat(30), labels: [] }
   await page.route('**/github/issues?*', route => route.fulfill({ json: {
     available: true, writable: true, issues: [issueFixture], hasNext: false,
