@@ -22,7 +22,7 @@ import { createProjectLocks } from './project-locks.js'
 import { registerProjectTerminal } from './project-terminal.js'
 import { registerProjectNotifications } from './project-notifications.js'
 import { registerGitHub } from './github-projects.js'
-import { copyBuild, registerDeployments } from './project-deployments.js'
+import { copyBuild, DeploymentBuildFailure, registerDeployments } from './project-deployments.js'
 import { executeProjectGit, registerProjectGit, type GitSnapshot } from './project-git.js'
 
 const app = Fastify({
@@ -190,7 +190,7 @@ const deployment = await registerDeployments(app, dataDirectory, {
       if (!created.result || created.error) throw new Error('Der Build-Worktree konnte nicht erstellt werden.')
       projects.activateWorkspace(workspaceId)
       const result = await terminalRuntime.execute({ projectId: workspaceId, command, timeoutSeconds: 300 })
-      if (result.exitCode !== 0) throw new Error('Der Commit-Build ist fehlgeschlagen.')
+      if (result.exitCode !== 0) throw new DeploymentBuildFailure(result.exitCode)
       await copyBuild(workspaceBase(workspaceId), workspaceId, artifact)
     } finally {
       try {
@@ -394,7 +394,7 @@ await registerPreviews(app, {
   deployment,
   origin: process.env.DEVPILOT_PREVIEW_ORIGIN,
   startService: previewRuntime ? async (id, command, _port, signal, connect) => {
-    await previewRuntime.execute({ projectId: id, command, signal, timeoutSeconds: 900, onContainer: connect })
+    return previewRuntime.execute({ projectId: id, command, signal, timeoutSeconds: 900, onContainer: connect })
   } : undefined,
   appOrigin: process.env.DEVPILOT_PUBLIC_ORIGIN ?? 'http://127.0.0.1:5173',
   host: process.env.DEVPILOT_PREVIEW_BIND_HOST,

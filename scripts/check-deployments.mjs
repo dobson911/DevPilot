@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import Fastify from 'fastify'
-import { registerDeployments } from '../apps/backend/dist/project-deployments.js'
+import { DeploymentBuildFailure, registerDeployments } from '../apps/backend/dist/project-deployments.js'
 
 const data = await mkdtemp(join(tmpdir(), 'devpilot-release-'))
 const first = '1'.repeat(40)
@@ -18,7 +18,7 @@ async function open() {
     acquireProject: () => () => {},
     async build(_id, commit, target) {
       await mkdir(target)
-      if (commit === failure) throw new Error()
+      if (commit === failure) throw new DeploymentBuildFailure(7)
       await writeFile(join(target, 'index.html'), commit)
     },
   })
@@ -44,7 +44,8 @@ try {
   assert.equal(updated.previous.sha, first)
   const failed = await publish(failure)
   assert.equal(failed.active.sha, second)
-  assert.ok(failed.error)
+  assert.match(failed.error, /Exit-Code 7/)
+  assert.match(failed.error, /Build-Schnellaktion/)
   await app.close()
   deployments = await open()
   assert.equal(deployments.active('fixture'), updated.active.id)

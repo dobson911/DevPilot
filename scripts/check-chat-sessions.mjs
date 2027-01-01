@@ -163,8 +163,13 @@ try {
   assert.equal(check.sourceSessionId, separate.id)
   const { verifications } = await request('GET', runs + '/' + sourceRun.run.id + '/review', 200)
   assert.deepEqual(verifications, [{ id: check.id, status: 'completed', name: 'test' }])
-  await request('POST', checks + '/build/runs', 201)
+  const failedBuild = await request('POST', checks + '/build/runs', 201)
   assert.equal((await waitForStatus('failed')).checkName, 'build')
+  const eventDb = new DatabaseSync(join(data, 'runs.sqlite'), { readOnly: true })
+  try {
+    const logs = eventDb.prepare("SELECT message FROM run_events WHERE run_id = ? AND type = 'log'").all(failedBuild.id)
+    assert.ok(logs.some(entry => /Exit-Code 1/.test(entry.message)))
+  } finally { eventDb.close() }
   const lint = await request('POST', checks + '/lint/runs', 201)
   await start('legacy', 'Concurrent check', 409)
   await request('POST', runs + '/' + lint.id + '/cancel', 202)

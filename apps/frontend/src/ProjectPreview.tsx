@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-type Preview = { available: boolean; active: boolean; dynamicAvailable?: boolean }
+type Preview = { available: boolean; active: boolean; dynamicAvailable?: boolean; error?: string }
 type Ticket = { action: string; ticket: string }
 
 export default function ProjectPreview({ projectId }: { projectId: string }) {
@@ -12,8 +12,12 @@ export default function ProjectPreview({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  const active = preview?.active === true
+
   useEffect(() => {
     const controller = new AbortController()
+
+    let timer: number | undefined
 
     async function read() {
       try {
@@ -23,19 +27,21 @@ export default function ProjectPreview({ projectId }: { projectId: string }) {
         if (!controller.signal.aborted) setPreview(result)
       } catch {
         if (!controller.signal.aborted) setError('Vorschau-Status konnte nicht geladen werden.')
+      } finally {
+        if (active && !controller.signal.aborted) timer = window.setTimeout(read, 2000)
       }
     }
 
     void read()
-    return () => controller.abort()
-  }, [route])
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [active, route])
 
   async function change(action: 'start' | 'stop' | 'ticket' | 'service') {
     setBusy(true)
     setError('')
     setTicket(undefined)
     try {
-      const response = await fetch(action === 'ticket' ? `${route}/ticket` : route, {
+      const response = await fetch(action === 'ticket' ? `${route}/ticket` : action === 'service' ? route + '/service' : route, {
         method: action === 'stop' ? 'DELETE' : 'POST',
         ...(action === 'service' ? {
           headers: { 'Content-Type': 'application/json' },
@@ -92,7 +98,7 @@ export default function ProjectPreview({ projectId }: { projectId: string }) {
           <button type="submit" className="action" disabled={busy || !command.trim()}>Projektdienst starten</button>
         </form>
       </details>}
-      {error && <p role="alert">{error}</p>}
+      {(error || preview?.error) && <p role="alert">{error || preview?.error}</p>}
     </section>
   )
 }

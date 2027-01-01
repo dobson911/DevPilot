@@ -412,7 +412,11 @@ export function registerRunEvents(
         if (typeof exit === 'object' && exit?.exitCode === 0 && exit.commit && name === 'build' && !controller.signal.aborted) {
           verified?.(id, exit.commit)
         }
-        if (exit === 0 || (typeof exit === 'object' && exit?.exitCode === 0)) status = 'completed'
+        const exitCode = typeof exit === 'number' ? exit : exit?.exitCode
+        if (exitCode === 0) status = 'completed'
+        else if (exitCode !== undefined && !controller.signal.aborted) {
+          publish(run, 'log', 'Schnellaktion fehlgeschlagen (Exit-Code ' + exitCode + '). Prüfe die Ausgabe und starte sie erneut.')
+        }
       } catch {
         if (!controller.signal.aborted) publish(run, 'log', 'Die Schnellaktion konnte nicht ausgeführt werden.')
       }
