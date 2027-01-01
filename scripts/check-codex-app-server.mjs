@@ -154,7 +154,7 @@ try {
   try {
     await once(gateway, 'listening')
     const { port } = gateway.address()
-    for (const [failure, expected] of [[401, 401], [429, 429], ['offline', 502], ['timeout', 504], ['missing-login', 502]]) {
+    for (const [failure, expected] of [[401, 401], [403, 403], [429, 429], ['offline', 502], ['timeout', 504], ['missing-login', 502]]) {
       outcome = failure
       const count = upstreamRequests.length
       const response = await fetch('http://127.0.0.1:' + port + '/v1/responses', {

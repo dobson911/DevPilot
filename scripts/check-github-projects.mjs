@@ -69,6 +69,10 @@ function register(app) {
       assert.equal(link.hostname, 'api.github.com')
       const privateRepo = !link.pathname.endsWith('/public')
       assert.equal(options.headers.Authorization, privateRepo ? 'Bearer ' + marker : undefined)
+      if (githubOffline === 'timeout') {
+        assert.ok(options.signal instanceof AbortSignal)
+        throw new DOMException('Fixture GitHub request timeout', 'TimeoutError')
+      }
       if (githubOffline) throw new TypeError('Fixture DNS/network failure')
       if (authFailure) return new Response('', { status: authFailure })
       if (moved) return new Response(null, { status: 301, headers: { Location: 'https://api.github.com/repos/owner/renamed' } })
@@ -123,14 +127,16 @@ try {
   assert.deepEqual((await app.inject('/api/github/repositories/owner/private/branches')).json().branches, [])
   emptyRepository = false
 
-  githubOffline = true
-  const requestsBeforeOffline = requestsToGitHub
-  const offline = await pick(commit)
-  assert.equal(offline.statusCode, 502)
-  assert.equal(offline.json().code, 'GITHUB_UNAVAILABLE')
-  assert.equal(requestsToGitHub - requestsBeforeOffline, 1)
-  assert.equal(calls.length, gitCallsBefore)
-  assert.equal(importCount, 0)
+  for (const failure of ['offline', 'timeout']) {
+    githubOffline = failure
+    const requestsBeforeFailure = requestsToGitHub
+    const unavailable = await pick(commit)
+    assert.equal(unavailable.statusCode, 502)
+    assert.equal(unavailable.json().code, 'GITHUB_UNAVAILABLE')
+    assert.equal(requestsToGitHub - requestsBeforeFailure, 1)
+    assert.equal(calls.length, gitCallsBefore)
+    assert.equal(importCount, 0)
+  }
   githubOffline = false
   assert.equal((await pick(commit)).statusCode, 201)
   assert.equal(importCount, 1)
