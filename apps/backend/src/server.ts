@@ -216,7 +216,7 @@ const startIssueRun = registerRunEvents(app, dataDirectory, id => projectIdPatte
     }
     const revision = name === 'build' ? await executeProjectGit(terminalRuntime, workspaceId ?? id, { operation: 'revision' }) : undefined
     const result = await terminalRuntime.execute({
-      projectId: workspaceId ?? id, command, timeoutSeconds: 300, signal, onOutput: (_, chunk) => log(chunk),
+      projectId: workspaceId ?? id, command, timeoutSeconds: 300, signal, onOutput: (stream, chunk) => log(chunk, stream),
     })
     const commit = (revision?.result as { commit?: string } | undefined)?.commit
     return { exitCode: result.exitCode, commit }

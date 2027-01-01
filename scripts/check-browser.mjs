@@ -589,6 +589,19 @@ try {
   assert.deepEqual(runRequest, { key: jobKey, fingerprint: 'c'.repeat(64), base: 'b'.repeat(40), confirmed: true })
   console.log('PASS: mobile Issue-Vorschau, explizite Bestätigung und Navigation zum Lauf')
 
+  let releaseActivity
+  const pausedActivity = new Promise(resolve => { releaseActivity = resolve })
+  await page.route('**/api/runs', async route => {
+    await pausedActivity
+    return route.fulfill({ json: { runs: [] } })
+  })
+  await navigation.getByRole('link', { name: 'Start', exact: true }).tap()
+  const activity = page.getByRole('region', { name: 'Projektläufe' })
+  await activity.getByRole('status').getByText(/werden geladen/).waitFor()
+  releaseActivity()
+  await activity.getByText('Es gibt noch keine Projektläufe.').waitFor()
+  await page.unroute('**/api/runs')
+
   const manifest = await (await page.request.get(origin + '/manifest.webmanifest')).json()
   assert.equal(manifest.id, '/')
   assert.equal(manifest.display, 'standalone')
@@ -610,12 +623,23 @@ try {
     return (await Promise.all(keys.map(async key => (await (await caches.open(key)).keys()).map(request => request.url))))
       .flat().filter(url => new URL(url).pathname.startsWith('/api/'))
   }), [])
+  await navigation.getByRole('link', { name: 'Einstellungen', exact: true }).tap()
   await context.setOffline(true)
+  await navigation.getByRole('link', { name: 'Start', exact: true }).tap()
+  await activity.getByRole('alert').getByText(/konnten nicht aktualisiert werden/).waitFor()
+  const retryActivity = activity.getByRole('button', { name: 'Erneut versuchen', exact: true })
+  assert.equal(await retryActivity.isEnabled(), true)
   const offlineStatus = await page.evaluate(async () => (await fetch('/api/projects', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'offline' }),
   })).status)
   assert.equal(offlineStatus, 503)
   await context.setOffline(false)
+  await retryActivity.tap()
+  await activity.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).waitFor()
+  assert.equal(await activity.getByRole('alert').count(), 0)
+  await activity.getByRole('link', { name: 'Browser-Abnahme · Dashboard mobil' }).tap()
+  await page.waitForURL('**/laeufe/dashboard-fixture?session=' + dashboardSession)
+  console.log('PASS: activity loading, empty, offline retry and one-tap resume into the original run and session')
   console.log('PASS: manifest, stale client, private API cache exclusion and offline write rejection')
   console.log('PASS: mobile navigation, backend reconnect, project creation, edit conflict, live run replay and isolated preview')
 } catch (error) {

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { AgentAdapter } from './codex-agent.js'
 import type { GitSnapshot } from './project-git.js'
 import type { AcquireProject } from './project-locks.js'
+import { createRunLogStream, redactRunLog } from './run-log.js'
 import { createRunApprovals } from './run-approvals.js'
 import { openVersionedStore } from './sqlite-store.js'
 import { randomUUID } from 'node:crypto'
@@ -30,7 +31,7 @@ export function registerRunEvents(
   authorized: (request: FastifyRequest) => boolean = () => true,
   acquireProject: AcquireProject = () => () => {},
   gitSnapshot?: (projectId: string) => Promise<GitSnapshot | undefined>,
-  runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string) => void, workspaceId?: string) => Promise<number | null | { exitCode: number; commit?: string }>,
+  runCheck?: (projectId: string, name: string, signal: AbortSignal, log: (message: string, stream?: 'stdout' | 'stderr') => void, workspaceId?: string) => Promise<number | null | { exitCode: number; commit?: string }>,
   projectRules?: (projectId: string) => { guidance: string; acceptance: string; writableDirectories?: string[] },
   notify?: (run: Run & { conversationId?: string }) => void,
   worktrees?: { get(id: string, sessionId: string): string | undefined; change(id: string, sessionId: string, remove: boolean, workspaceId?: string): Promise<void> },
@@ -234,6 +235,7 @@ export function registerRunEvents(
   const recentMessages = db.prepare('SELECT role, substr(text, 1, 2000) AS text FROM conversation_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 6')
 
   function publish(run: Run, type: RunEvent['type'], message: string) {
+    if (type === 'log') message = redactRunLog(message).slice(0, 2048)
     const timestamp = new Date().toISOString()
     db.exec('BEGIN IMMEDIATE')
     let event: RunEvent
@@ -406,9 +408,17 @@ export function registerRunEvents(
     const done = Promise.resolve().then(async () => {
       let status = 'failed'
       try {
-        const exit = await runCheck(id, name, controller.signal, message => {
-          if (!controller.signal.aborted) publish(run, 'log', message.slice(0, 2048))
-        }, workspaceId)
+        const emit = (message: string) => {
+          if (!controller.signal.aborted) publish(run, 'log', message)
+        }
+        const output = { stdout: createRunLogStream(emit), stderr: createRunLogStream(emit) }
+        const exit = await runCheck(id, name, controller.signal, (message, stream) => {
+          if (stream) output[stream].write(message)
+          else emit(message)
+        }, workspaceId).finally(() => {
+          output.stdout.flush()
+          output.stderr.flush()
+        })
         if (typeof exit === 'object' && exit?.exitCode === 0 && exit.commit && name === 'build' && !controller.signal.aborted) {
           verified?.(id, exit.commit)
         }
@@ -689,7 +699,7 @@ export function registerRunEvents(
             if (!controller.signal.aborted) insertMessage.run(conversationId, 'assistant', message.slice(0, 16000))
           },
           onProgress: message => {
-            if (!controller.signal.aborted) publish(run, 'log', message.slice(0, 2048))
+            if (!controller.signal.aborted) publish(run, 'log', message)
           },
         })
       } catch {
@@ -799,7 +809,9 @@ export function registerRunEvents(
       subscribers.delete(send)
       if (subscribers.size === 0) listeners.delete(runId)
     })
-    for (const event of replay.all(runId, after) as RunEvent[]) send(event)
+    for (const event of replay.all(runId, after) as RunEvent[]) {
+      send(event.type === 'log' ? { ...event, message: redactRunLog(event.message) } : event)
+    }
   })
 
   return async function startIssue(input: IssueRun, verifyBase: () => Promise<boolean>) {

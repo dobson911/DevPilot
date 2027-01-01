@@ -61,6 +61,15 @@ function open() {
   }
   registerRunEvents(app, data, id => ['alpha', 'beta', 'multi'].includes(id), [agent, scopedAgent], undefined, acquire, async () => snapshot, async (id, name, signal, log) => {
     log(id + ' ' + name)
+    if (name === 'build') {
+      log('Authorization: Bea', 'stdout')
+      log('Diagnostic line\n', 'stderr')
+      log('rer synthetic-run-credential\nNormal line\n', 'stdout')
+      log('-----BEGIN PRIVATE KEY-----\nsynthetic-private-key-body\n', 'stderr')
+      log('-----END PRIVATE KEY-----\n', 'stderr')
+      log('password=synthetic-password-without-newline', 'stdout')
+      log('{"refresh_token":"synthetic-json-secret"}')
+    }
     if (name === 'lint') {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
       return null
@@ -168,7 +177,12 @@ try {
   const eventDb = new DatabaseSync(join(data, 'runs.sqlite'), { readOnly: true })
   try {
     const logs = eventDb.prepare("SELECT message FROM run_events WHERE run_id = ? AND type = 'log'").all(failedBuild.id)
-    assert.ok(logs.some(entry => /Exit-Code 1/.test(entry.message)))
+    const text = logs.map(entry => entry.message).join('\n')
+    assert.match(text, /Exit-Code 1/)
+    assert.match(text, /Normal line/)
+    assert.match(text, /Diagnostic line/)
+    assert.match(text, /\[REDACTED\]/)
+    assert.doesNotMatch(text, /synthetic-run-credential|synthetic-private-key-body|synthetic-password-without-newline|synthetic-json-secret/)
   } finally { eventDb.close() }
   const lint = await request('POST', checks + '/lint/runs', 201)
   await start('legacy', 'Concurrent check', 409)
