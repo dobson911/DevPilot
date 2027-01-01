@@ -75,7 +75,7 @@ export function registerGitHub(app: FastifyInstance, options: {
         'User-Agent': 'DevPilot', ...(secret ? { Authorization: 'Bearer ' + secret } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-    })
+    }).catch(() => { throw new GitHubFailure(502) })
     if (!result.ok) throw new GitHubFailure(result.status)
     return result
   }
@@ -108,6 +108,10 @@ export function registerGitHub(app: FastifyInstance, options: {
     if ([301, 302, 303, 307, 308, 409].includes(error.status)) {
       return { status: 409, code: 'GITHUB_REPOSITORY_CHANGED',
         message: 'Das GitHub-Repository wurde verschoben oder geändert. Prüfe die Freigabe und importiere es bei Bedarf neu.' }
+    }
+    if ([502, 503, 504].includes(error.status)) {
+      return { status: 502, code: 'GITHUB_UNAVAILABLE',
+        message: 'GitHub ist momentan nicht erreichbar. Prüfe die Verbindung und versuche es erneut.' }
     }
     if ([401, 403, 404].includes(error.status)) {
       return { status: 403, code: 'GITHUB_ACCESS_CHANGED',
@@ -185,8 +189,13 @@ export function registerGitHub(app: FastifyInstance, options: {
       const repository = await remoteMetadata(slug)
       if (remoteId && remoteId !== repository.id) return reply.code(409).send({ message: 'Das GitHub-Repository hat sich geändert.' })
       const branch = selected ?? repository.default_branch
-      if (!Number.isSafeInteger(repository.size) || repository.size > 20000 || !repository.default_branch) {
-        return reply.code(422).send({ message: 'Dieses Repository überschreitet das Importlimit oder ist leer.' })
+      if (repository.size > 20000) {
+        return reply.code(422).send({ message: 'Dieses Repository überschreitet das Importlimit.' })
+      }
+      if (!repository.default_branch || (repository.size === 0 &&
+          (await github<RemoteBranch[]>(slug, '/branches?per_page=1')).length === 0)) {
+        return reply.code(422).send({ code: 'GITHUB_EMPTY_REPOSITORY',
+          message: 'Das GitHub-Repository ist leer. Lege zuerst einen Commit auf GitHub an.' })
       }
       temp = await mkdtemp(join(directory, '.github-import-'))
       if (options.owner) await chown(temp, options.owner.uid, options.owner.gid)
@@ -197,7 +206,8 @@ export function registerGitHub(app: FastifyInstance, options: {
       const baseSha = await runGit(checkout, ['rev-parse', 'HEAD'], undefined, options.owner)
       if (!shaPattern.test(baseSha) || (sha && sha !== baseSha)) {
         reply.code(409)
-        return { message: 'Der Branch hat sich geändert. Lade die Branch-Auswahl erneut.' }
+        return { code: 'GITHUB_STALE_REF',
+          message: 'Der Branch hat sich geändert. Lade die Branches neu und wähle den Branch erneut.' }
       }
       const tree = await runGit(checkout, ['ls-tree', '-r', '-l', 'HEAD'], undefined, options.owner)
       const size = tree.split('\n').reduce((sum, line) => sum + Number(/^\d+ blob [a-f0-9]+\s+(\d+)/u.exec(line)?.[1] ?? 0), 0)

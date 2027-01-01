@@ -8,10 +8,19 @@ type BranchOption = { name: string; sha: string; protected: boolean }
 type Catalog = { repositories: RepositoryOption[]; hasNext: boolean }
 type Branches = { id: number; defaultBranch: string; branches: BranchOption[]; hasNext: boolean }
 
+class GitHubRequestError extends Error {
+  readonly code?: string
+
+  constructor(message: string, code?: string) {
+    super(message)
+    this.code = code
+  }
+}
+
 async function githubJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { cache: 'no-store', ...init })
-  const payload = await response.json() as T & { message?: string }
-  if (!response.ok) throw new Error(payload.message ?? 'GitHub-Anfrage fehlgeschlagen.')
+  const payload = await response.json() as T & { message?: string; code?: string }
+  if (!response.ok) throw new GitHubRequestError(payload.message ?? 'GitHub-Anfrage fehlgeschlagen.', payload.code)
   return payload
 }
 
@@ -28,10 +37,10 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
   const [query, setQuery] = useState({ search: '', page: 1 })
   const [catalog, setCatalog] = useState<Catalog>()
   const [catalogError, setCatalogError] = useState(false)
-  const [selection, setSelection] = useState<{ repo: RepositoryOption; page: number }>()
+  const [selection, setSelection] = useState<{ repo: RepositoryOption; page: number; chooseBranch?: boolean }>()
   const [branches, setBranches] = useState<Branches>()
   const [branchName, setBranchName] = useState('')
-  const [branchError, setBranchError] = useState(false)
+  const [branchError, setBranchError] = useState('')
   const [favorites, setFavorites] = useState(readFavorites)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -54,11 +63,14 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
       { signal: controller.signal })
       .then(result => {
         if (controller.signal.aborted) return
-        if (result.id !== selection.repo.id) throw new Error()
+        if (result.id !== selection.repo.id) throw new GitHubRequestError('Das GitHub-Repository hat sich geändert. Wähle es in der Repositoryliste erneut aus.')
         setBranches(result)
-        setBranchName(result.branches.some(item => item.name === result.defaultBranch) ? result.defaultBranch : '')
+        setBranchName(!selection.chooseBranch && result.branches.some(item => item.name === result.defaultBranch) ? result.defaultBranch : '')
       })
-      .catch(() => { if (!controller.signal.aborted) setBranchError(true) })
+      .catch(error => {
+        if (!controller.signal.aborted) setBranchError(error instanceof GitHubRequestError
+          ? error.message : 'Branches konnten nicht geladen werden. Prüfe die Verbindung.')
+      })
     return () => controller.abort()
   }, [selection])
 
@@ -72,7 +84,7 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
     setSelection(next)
     setBranches(undefined)
     setBranchName('')
-    setBranchError(false)
+    setBranchError('')
     setError('')
   }
 
@@ -92,7 +104,13 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
       })
       onImport(result.id)
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'GitHub-Import fehlgeschlagen.')
+      if (selection && error instanceof GitHubRequestError && error.code === 'GITHUB_STALE_REF') {
+        setBranches(undefined)
+        setBranchName('')
+        setBranchError(error.message)
+      } else {
+        setError(error instanceof GitHubRequestError ? error.message : 'GitHub-Import fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.')
+      }
     } finally { setBusy(false) }
   }
 
@@ -124,9 +142,11 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
       <label htmlFor="github-import-slug">GitHub-Repository (owner/repository)</label>
       <input id="github-import-slug" maxLength={100} value={repo} disabled={busy}
         onChange={event => { setRepo(event.target.value); select() }} />
-      {selection && (branchError ? <><p role="alert">Branches konnten nicht geladen werden.</p>
-        <button type="button" className="action" onClick={() => select({ ...selection })}>Branches erneut laden</button></>
+      {selection && (branchError ? <><p role="alert">{branchError}</p>
+        <button type="button" className="action" onClick={() => select({ ...selection, chooseBranch: true })}>Branches erneut laden</button></>
         : !branches ? <p role="status">Branches werden geladen …</p> : <>
+          {!branches.branches.length && !branches.hasNext && selection.page === 1 &&
+            <p role="status">Das GitHub-Repository hat keine Branches. Lege zuerst einen Commit auf GitHub an.</p>}
           <label htmlFor="github-branch">Branch (Standard: {branches.defaultBranch})</label>
           <select id="github-branch" value={branchName} disabled={busy} onChange={event => setBranchName(event.target.value)}>
             <option value="">{branches.branches.length ? 'Branch auswählen' : 'Keine Branches verfügbar'}</option>

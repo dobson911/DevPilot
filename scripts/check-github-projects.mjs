@@ -24,13 +24,16 @@ let repositorySlug = 'owner/private'
 let pushAllowed = true
 let moved = false
 let requestsToGitHub = 0
+let importCount = 0
+let emptyRepository = false
+let githubOffline = false
 function register(app) {
   registerGitHub(app, {
     directory, token: 'fixture-only', allowed: new Set(['owner/private']),
     projectExists: id => id === 'project' || id === 'other',
     repository: () => ({ slug: 'owner/private', base: 'main', remoteId: 5 }),
     workspace: id => id === 'workspace' ? { projectId: 'project' } : undefined,
-    importProject: () => ({ id: 'imported' }),
+    importProject: () => { importCount++; return { id: 'imported' } },
     acquireProject: () => () => {},
     branch: async (_id, expected) => ({ branch: branchName, commit, ...(expected ? { bundle: 'YQ==' } : {}) }),
     runGit: async (_directory, args, token) => {
@@ -51,9 +54,10 @@ function register(app) {
       assert.equal(link.hostname, 'api.github.com')
       const privateRepo = link.pathname.includes('/private')
       assert.equal(options.headers.Authorization, privateRepo ? 'Bearer fixture-only' : undefined)
+      if (githubOffline) throw new TypeError('Fixture DNS/network failure')
       if (authFailure) return new Response('', { status: authFailure })
       if (moved) return new Response(null, { status: 301, headers: { Location: 'https://api.github.com/repos/owner/renamed' } })
-      if (link.pathname.endsWith('/branches')) return Response.json([{ name: 'feature', commit: { sha: commit }, protected: true }], { headers: { link: '<https://api.github.com/next>; rel="next"' } })
+      if (link.pathname.endsWith('/branches')) return Response.json(emptyRepository ? [] : [{ name: 'feature', commit: { sha: commit }, protected: true }], { headers: { link: '<https://api.github.com/next>; rel="next"' } })
       if (options.method === 'POST') {
         assert.deepEqual(JSON.parse(options.body), { title: 'Review', head: branchName, base: 'main', draft: true })
         created = true
@@ -66,7 +70,7 @@ function register(app) {
         assert.match(link.pathname, new RegExp(commit))
         return Response.json({ check_runs: [{ name: 'CI', status: 'completed', conclusion: 'success' }] })
       }
-      return Response.json({ id: repositoryId, full_name: privateRepo ? repositorySlug : 'owner/public', private: privateRepo, size: 15, default_branch: 'main', permissions: { push: pushAllowed } })
+      return Response.json({ id: repositoryId, full_name: privateRepo ? repositorySlug : 'owner/public', private: privateRepo, size: emptyRepository ? 0 : 15, default_branch: 'main', permissions: { push: pushAllowed } })
     },
   })
 }
@@ -83,8 +87,31 @@ try {
   assert.equal((await app.inject('/api/github/repositories?search=private')).json().repositories[0].id, 5)
   assert.equal((await app.inject('/api/github/repositories/owner/private/branches')).json().hasNext, true)
   const pick = sha => app.inject({ method: 'POST', url: '/api/github/import', payload: { repo: 'owner/private', branch: 'feature', sha, remoteId: 5 } })
-  assert.equal((await pick('b'.repeat(40))).statusCode, 409)
+  const stale = await pick('b'.repeat(40))
+  assert.equal(stale.statusCode, 409)
+  assert.equal(stale.json().code, 'GITHUB_STALE_REF')
+  assert.equal(importCount, 0)
+  assert.ok(calls.every(call => call.args[0] !== 'checkout'))
+
+  const gitCallsBefore = calls.length
+  emptyRepository = true
+  const empty = await pick(commit)
+  assert.equal(empty.statusCode, 422)
+  assert.equal(empty.json().code, 'GITHUB_EMPTY_REPOSITORY')
+  assert.deepEqual((await app.inject('/api/github/repositories/owner/private/branches')).json().branches, [])
+  emptyRepository = false
+
+  githubOffline = true
+  const requestsBeforeOffline = requestsToGitHub
+  const offline = await pick(commit)
+  assert.equal(offline.statusCode, 502)
+  assert.equal(offline.json().code, 'GITHUB_UNAVAILABLE')
+  assert.equal(requestsToGitHub - requestsBeforeOffline, 1)
+  assert.equal(calls.length, gitCallsBefore)
+  assert.equal(importCount, 0)
+  githubOffline = false
   assert.equal((await pick(commit)).statusCode, 201)
+  assert.equal(importCount, 1)
   assert.ok(calls.some(call => call.args.includes('--branch=feature')))
   for (const repo of ['owner/public', 'owner/private']) {
     assert.equal((await app.inject({ method: 'POST', url: '/api/github/import', payload: { repo } })).statusCode, 201)
