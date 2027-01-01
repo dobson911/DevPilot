@@ -49,9 +49,16 @@ export function createCodexAppServer(
   timeoutMs = 300000,
 ): AgentAdapter {
   if (!isAbsolute(launcher)) throw new Error('Codex worker launcher must have an absolute path.')
+  const catalogTtl = 5 * 60 * 1000
+  const modelName = /^[a-z0-9._:/-]{1,100}$/iu
+  let catalog: { models: string[]; more: boolean; expiresAt: number } | undefined
   return {
     id: 'codex',
     workModes: true,
+    modelCatalog() {
+      if (!catalog || catalog.expiresAt <= Date.now()) return undefined
+      return { models: catalog.models, more: catalog.more }
+    },
     async run(request) {
       const session = request.session
       if (!session) throw new Error('Codex requires a persistent session.')
@@ -185,7 +192,7 @@ export function createCodexAppServer(
           ? await call('thread/resume', { ...configuration, threadId: session.threadId, excludeTurns: true })
           : await call('thread/start', { ...configuration, ephemeral: false })
         threadId = entity(thread.thread)
-        if (typeof thread.model === 'string' && /^[a-z0-9._:/-]{1,100}$/iu.test(thread.model)) {
+        if (typeof thread.model === 'string' && modelName.test(thread.model)) {
           request.onProgress('Codex-Thread-Modell: ' + thread.model)
         }
         if (session.threadId && session.threadId !== threadId) throw new Error('Unexpected Codex thread.')
@@ -196,6 +203,14 @@ export function createCodexAppServer(
           threadId, input: [{ type: 'text', text: session.threadId ? session.currentPrompt : request.prompt, text_elements: [] }],
         })
         turnId = entity(turn.turn)
+        if (!request.signal.aborted && (!catalog || catalog.expiresAt <= Date.now())) {
+          void call('model/list', { limit: 30, includeHidden: false }).then(result => {
+            if (request.signal.aborted || !Array.isArray(result.data)) return
+            const models = result.data.slice(0, 30).flatMap(entry =>
+              entry && entry.hidden === false && typeof entry.model === 'string' && modelName.test(entry.model) ? [entry.model] : [])
+            catalog = { models: [...new Set<string>(models)], more: Boolean(result.nextCursor), expiresAt: Date.now() + catalogTtl }
+          }).catch(() => { /* An unsupported catalog must not interrupt the active turn. */ })
+        }
         if (request.signal.aborted) interrupt()
         await completed
         lifetime.signal.throwIfAborted()

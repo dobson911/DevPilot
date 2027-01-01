@@ -23,6 +23,13 @@ try {
       const { id, method, params } = request
       if (method === 'initialize') send({ id, result: {} })
       if (method === 'thread/start' || method === 'thread/resume') send({ id, result: { thread, model: 'fixture-model' } })
+      if (method === 'model/list') send({ id, result: { data: [
+        { model: 'fixture-model', hidden: false },
+        { model: 'fixture-model', hidden: false },
+        { model: 'fixture-other', hidden: false },
+        { model: 'fixture-hidden', hidden: true },
+        { model: 'raw secret text', hidden: false },
+      ], nextCursor: 'fixture-next-page' } })
       if (method === 'turn/start') {
         turn = { id: 'turn-1' }
         send({ id, result: { turn } })
@@ -44,11 +51,13 @@ try {
           setTimeout(() => send({ id: 'approval-accepted', method: 'item/commandExecution/requestApproval',
             params: { threadId: thread.id, turnId: turn.id, itemId: 'item', command: 'node --version', cwd: process.cwd(), kind: 'command' } }), 25)
         } else if (!['hold', 'timeout'].includes(params.input[0].text)) {
+          setTimeout(() => {
           send({ id: 'approval-1', method: 'item/commandExecution/requestApproval', params: { threadId: thread.id, turnId: turn.id } })
           send({ method: 'item/completed', params: { threadId: thread.id, turnId: turn.id, item: { type: 'agentMessage', text: 'reply' } } })
           send({ method: 'thread/tokenUsage/updated', params: { threadId: thread.id, turnId: turn.id,
             tokenUsage: { total: { totalTokens: 42 } } } })
           send({ method: 'turn/completed', params: { threadId: thread.id, turn: { ...turn, status: 'completed' } } })
+          }, 40)
         }
       }
       if (id === 'approval-accepted' && !method) {
@@ -72,7 +81,9 @@ try {
       session: { threadId, currentPrompt: prompt, saveThread: id => { threadId = id } },
     })
   }
+  assert.equal(adapter.modelCatalog(), undefined)
   await run('first')
+  assert.deepEqual(adapter.modelCatalog(), { models: ['fixture-model', 'fixture-other'], more: true })
   await run('second')
   assert.deepEqual(replies, ['reply', 'reply'])
   assert.ok(progress.includes('Codex-Thread-Modell: fixture-model'))
@@ -109,6 +120,7 @@ try {
   assert.ok(progress.every(message => !message.includes('redaction-fixture-secret')))
   const requests = (await readFile(transcript, 'utf8')).trim().split('\n').map(JSON.parse)
   assert.equal(requests.filter(request => request.method === 'thread/start').length, 1)
+  assert.deepEqual(requests.find(request => request.method === 'model/list').params, { limit: 30, includeHidden: false })
   assert.equal(requests.filter(request => request.method === 'thread/resume' && request.params.threadId === threadId).length, 10)
   assert.deepEqual(requests.filter(request => request.method === 'turn/start').map(request => request.params.input[0].text),
     ['legacy: first', 'second', 'crash', 'hold', 'approval', ...failures.map(([prompt]) => prompt), 'timeout'])

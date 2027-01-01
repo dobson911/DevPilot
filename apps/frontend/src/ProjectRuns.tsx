@@ -104,6 +104,20 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
   const [run, setRun] = useState<Run | null>(null)
   const [agents, setAgents] = useState<{ id: string; workModes?: boolean }[]>([])
   const [agentId, setAgentId] = useState('')
+  const [modelCatalog, setModelCatalog] = useState<{ status: 'reported' | 'unknown'; models: string[]; more: boolean }>()
+  const runStatus = run?.status
+  useEffect(() => {
+    if (!visible || agentId !== 'codex') return
+    const controller = new AbortController()
+    void fetch('/api/codex/models', { signal: controller.signal, cache: 'no-store' }).then(async response => {
+      if (!response.ok) throw new Error('Codex catalog unavailable')
+      const result = await response.json() as { status: 'reported' | 'unknown'; models: string[]; more: boolean }
+      if (!controller.signal.aborted) setModelCatalog(result)
+    }).catch(() => {
+      if (!controller.signal.aborted) setModelCatalog(undefined)
+    })
+    return () => controller.abort()
+  }, [agentId, runStatus, visible])
   const [planConnected, setPlanConnected] = useState<boolean>()
   useEffect(() => {
     const controller = new AbortController()
@@ -265,6 +279,16 @@ export default function ProjectRuns({ projectId, initialRunId, initialSessionId,
             {planConnected === false && <p>ChatGPT-Abo nicht verbunden. <a href="#/einstellungen">Verbindung einrichten</a></p>}
             {planConnected === true && <p>Eine ChatGPT-Abo-Verbindung ist gespeichert.</p>}
             <p>Restkontingent unbekannt. Das gemeldete Thread-Modell und die Token-Anzahl erscheinen in der Live-Ausgabe.</p>
+            {agentId === 'codex' && <details>
+              <summary>Codex-Modellkatalog</summary>
+              {modelCatalog?.status === 'reported' ? <>
+                {modelCatalog.models.length ? <ul>
+                  {modelCatalog.models.map(model => <li key={model}><code>{model}</code></li>)}
+                </ul> : <p>Der App-Server meldet keine sichtbaren Modelle.</p>}
+                {modelCatalog.more && <p>Es wird die erste Seite des Katalogs angezeigt.</p>}
+                <p>Der Katalog bestätigt keine Abo-Berechtigungen. Für den Lauf gilt das serverseitig konfigurierte Modell.</p>
+              </> : <p>Der Modellkatalog ist derzeit nicht verfügbar. Starte einen Codex-Lauf, um ihn abzurufen.</p>}
+            </details>}
           </>}
           {codeContext && <details open>
             <summary>Code-Kontext für diesen Lauf</summary>

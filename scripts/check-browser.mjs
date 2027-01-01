@@ -70,6 +70,20 @@ try {
   await page.getByLabel('Projektname').fill('Browser-Abnahme')
   await page.getByRole('button', { name: 'Projekt anlegen' }).tap()
   await page.getByRole('heading', { name: 'Browser-Abnahme' }).waitFor()
+  const unknownCatalog = await (await page.request.get(origin + '/api/codex/models')).json()
+  assert.deepEqual(unknownCatalog, { status: 'unknown', models: [], more: false })
+  await page.route('**/api/agents', route => route.fulfill({ json: { agents: [{ id: 'codex', workModes: true }] } }))
+  await page.route('**/api/codex/models', route => route.fulfill({ json: {
+    status: 'reported', models: ['browser-model-reported-by-codex'], more: true,
+  } }))
+  await page.reload()
+  await page.getByText('Codex-Modellkatalog', { exact: true }).tap()
+  await page.getByText('browser-model-reported-by-codex', { exact: true }).waitFor()
+  await page.getByText('Es wird die erste Seite des Katalogs angezeigt.', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('combobox', { name: 'Codex-Modell', exact: true }).count(), 0)
+  await page.unroute('**/api/agents')
+  await page.unroute('**/api/codex/models')
+
   const id = page.url().split('/').at(-1)
   assert.match(id, /^[a-f0-9-]{36}$/)
   const publicFolder = join(data, 'projects', id, 'public')

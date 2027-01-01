@@ -16,6 +16,7 @@ export interface AgentRequest {
 export interface AgentAdapter {
   readonly id: string
   readonly workModes?: boolean
+  modelCatalog?(): { models: readonly string[]; more: boolean } | undefined
   run(request: AgentRequest): Promise<void>
 }
 

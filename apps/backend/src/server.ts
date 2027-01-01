@@ -105,6 +105,11 @@ const projects = openProjects(dataDirectory, agentNetwork ? projectIdentity : un
 const codexWorker = process.env.DEVPILOT_CODEX_WORKER
 const agents: AgentAdapter[] = codexWorker ? [createCodexAppServer(codexWorker, id => join(workspaceBase(id), id))] : agentNetwork ? [createCodexAgent(createProjectRuntime(projects.directory, projectIdentity,
   { kind: 'codex', network: agentNetwork }, projects.workspace, projects.toolchain))] : []
+app.get('/api/codex/models', async () => {
+  const snapshot = agents.find(agent => agent.id === 'codex')?.modelCatalog?.()
+  return snapshot ? { status: 'reported', ...snapshot } : { status: 'unknown', models: [], more: false }
+})
+
 if (agentNetwork && process.env.DEVPILOT_ENABLE_CLAUDE === 'true') {
   agents.push(createClaudeAgent(createProjectRuntime(projects.directory, projectIdentity,
     { kind: 'claude', network: agentNetwork }, projects.workspace, projects.toolchain)))
