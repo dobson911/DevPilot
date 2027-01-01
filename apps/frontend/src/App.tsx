@@ -23,6 +23,7 @@ function currentPage() {
   const page = pages.find(({ path }) => path === (detail ? '#/projekte' : hash)) ?? pages[0]
   const params = new URLSearchParams(query)
   return { ...page, projectId: detail?.[1] ?? null, runId: detail?.[2],
+    setupCodex: params.get('setup') === 'codex' && !detail?.[2],
     sessionId: params.get('session') ?? undefined, tab: detail?.[2] ? 'arbeit' as const : projectTab(params.get('tab')) }
 }
 
@@ -81,7 +82,7 @@ function App() {
         <h1>{page.title}</h1>
         <AppUpdates dirty={dirty} />
         {page.path === '#/' && <Dashboard />}
-        {page.path === '#/projekte' && <Projects key={page.projectId ?? 'list'} projectId={page.projectId} runId={page.runId} sessionId={page.sessionId} tab={page.tab} onDirtyChange={setDirty} />}
+        {page.path === '#/projekte' && <Projects key={page.projectId ?? (page.setupCodex ? 'setup-list' : 'list')} projectId={page.projectId} setupCodex={page.setupCodex} runId={page.runId} sessionId={page.sessionId} tab={page.tab} onDirtyChange={setDirty} />}
         {page.path === '#/sessions' && <Sessions />}
         {page.path === '#/einstellungen' && <><section className="panel"><h2>App installieren</h2><p>Auf Android in Chrome das Menü öffnen und App installieren oder Zum Startbildschirm hinzufügen wählen.</p></section><ConnectionDiagnostics /><ProviderSettings /><ProjectNotifications /></>}
       </main>

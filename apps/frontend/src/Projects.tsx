@@ -19,8 +19,8 @@ function projectDate(project: Project) {
   return <time dateTime={project.createdAt}>{new Date(project.createdAt).toLocaleString('de-DE')}</time>
 }
 
-export default function Projects({ projectId, runId, sessionId, tab, onDirtyChange }: {
-  projectId: string | null; runId?: string; sessionId?: string; tab: ProjectTab; onDirtyChange(dirty: boolean): void
+export default function Projects({ projectId, runId, sessionId, tab, onDirtyChange, setupCodex }: {
+  projectId: string | null; runId?: string; sessionId?: string; setupCodex?: boolean; tab: ProjectTab; onDirtyChange(dirty: boolean): void
 }) {
   const [workspaceId, setWorkspaceId] = useState<string>()
   const workingProject = workspaceId ?? projectId
@@ -41,7 +41,7 @@ export default function Projects({ projectId, runId, sessionId, tab, onDirtyChan
   }, [])
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
-  const [name, setName] = useState('')
+  const [name, setName] = useState(setupCodex ? 'DevPilot Abo-Test' : '')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const pending = useRef<AbortController | null>(null)
@@ -95,7 +95,7 @@ export default function Projects({ projectId, runId, sessionId, tab, onDirtyChan
       })
       if (!response.ok) throw new Error('Project creation failed')
       const project = await response.json() as Project
-      if (!controller.signal.aborted) window.location.hash = `/projekte/${project.id}`
+      if (!controller.signal.aborted) window.location.hash = `/projekte/${project.id}` + (setupCodex ? '?setup=codex' : '')
     } catch {
       if (!controller.signal.aborted) setSaveError('Das Ergebnis konnte nicht bestätigt werden. Prüfe die Projektliste, bevor du es erneut versuchst.')
     } finally {
@@ -106,10 +106,11 @@ export default function Projects({ projectId, runId, sessionId, tab, onDirtyChan
 
   return (
     <div className="project-view">
-      {!projectId && <GitHubImport onImport={id => { window.location.hash = '#/projekte/' + id }} />}
+      {!projectId && !setupCodex && <GitHubImport onImport={id => { window.location.hash = '#/projekte/' + id }} />}
       {projectId ? <a className="action" href="#/projekte">← Alle Projekte</a> : (
         <section className="panel" aria-labelledby="create-heading">
-          <h2 id="create-heading">Neues Projekt</h2>
+          <h2 id="create-heading">{setupCodex ? 'Lokales Codex-Testprojekt' : 'Neues Projekt'}</h2>
+          {setupCodex && <p>Lege ein separates Projekt für den Abo-Test an. Der Test benötigt kein GitHub-Repository.</p>}
           <form className="project-form" onSubmit={createProject}>
             <label htmlFor="project-name">Projektname</label>
             <input id="project-name" name="name" required maxLength={100}
@@ -171,7 +172,7 @@ export default function Projects({ projectId, runId, sessionId, tab, onDirtyChan
             </nav>
           </details>
           <div hidden={tab !== 'arbeit'}>
-            <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId} visible={tab === 'arbeit'}
+            <ProjectRuns key={runId ?? sessionId ?? projectId} projectId={projectId} visible={tab === 'arbeit'} setupCodex={setupCodex}
               initialRunId={runId} initialSessionId={sessionId} onWorkspace={setWorkspaceId} dirty={dirtyPaths.size > 0}
               codeContext={codeContext?.workspace === workingProject ? codeContext?.text : undefined}
               clearContext={() => setCodeContext(undefined)} />

@@ -30,6 +30,7 @@ export default function ConnectionDiagnostics() {
   async function check() {
     setBusy(true)
     setError(false)
+    setReport(undefined)
     setPairing(undefined)
     try {
       const response = await fetch('/api/diagnostics/connections', { cache: 'no-store' })
@@ -70,6 +71,8 @@ export default function ConnectionDiagnostics() {
       {pairing && <li><a href={pairing.url}>Private Tailscale-Adresse</a></li>}
     </ul>}
     {pairing?.code && <img src={pairing.code} width={192} height={192} alt="QR-Code der privaten DevPilot-Adresse" />}
+    {report?.codex.worker === 'configured' && ['stored', 'refresh'].includes(report.codex.plan) &&
+      <a className="action" href="#/projekte?setup=codex">Ersten Codex-Test vorbereiten</a>}
     <a className="action" href="#/projekte">Zu den Projekten</a>
   </section>
 }
