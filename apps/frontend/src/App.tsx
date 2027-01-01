@@ -3,6 +3,7 @@ import AppUpdates from './AppUpdates'
 import SystemStatus from './SystemStatus'
 import ProjectNotifications from './ProjectNotifications'
 import ConnectionDiagnostics from './ConnectionDiagnostics'
+import BackupStatus from './BackupStatus'
 import ProviderSettings from './ProviderSettings'
 import Projects from './Projects'
 import RecentRuns from './RecentRuns'
@@ -84,7 +85,7 @@ function App() {
         {page.path === '#/' && <Dashboard />}
         {page.path === '#/projekte' && <Projects key={page.projectId ?? (page.setupCodex ? 'setup-list' : 'list')} projectId={page.projectId} setupCodex={page.setupCodex} runId={page.runId} sessionId={page.sessionId} tab={page.tab} onDirtyChange={setDirty} />}
         {page.path === '#/sessions' && <Sessions />}
-        {page.path === '#/einstellungen' && <><section className="panel"><h2>App installieren</h2><p>Auf Android in Chrome das Menü öffnen und App installieren oder Zum Startbildschirm hinzufügen wählen.</p></section><ConnectionDiagnostics /><ProviderSettings /><ProjectNotifications /></>}
+        {page.path === '#/einstellungen' && <><section className="panel"><h2>App installieren</h2><p>Auf Android in Chrome das Menü öffnen und App installieren oder Zum Startbildschirm hinzufügen wählen.</p></section><ConnectionDiagnostics /><BackupStatus /><ProviderSettings /><ProjectNotifications /></>}
       </main>
     </div>
   )
