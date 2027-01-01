@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { once } from 'node:events'
+import { createModelGateway } from '../apps/backend/dist/model-gateway.js'
 import { createRunApprovals } from '../apps/backend/dist/run-approvals.js'
 import { createCodexAppServer } from '../apps/backend/dist/codex-app-server.js'
 
@@ -25,10 +27,23 @@ try {
         turn = { id: 'turn-1' }
         send({ id, result: { turn } })
         if (params.input[0].text === 'crash') process.exit(12)
+        const failures = {
+          limit: 'usageLimitExceeded',
+          'rate-limit': { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+          offline: { responseStreamDisconnected: { httpStatusCode: null } },
+          expired: 'unauthorized',
+          'upstream-timeout': { httpConnectionFailed: { httpStatusCode: 504 } },
+        }
+        const failure = failures[params.input[0].text]
+        if (failure) {
+          send({ method: 'turn/completed', params: { threadId: thread.id,
+            turn: { ...turn, status: 'failed', error: { codexErrorInfo: failure, message: 'redaction-fixture-secret' } } } })
+          return
+        }
         if (params.input[0].text === 'approval') {
           setTimeout(() => send({ id: 'approval-accepted', method: 'item/commandExecution/requestApproval',
             params: { threadId: thread.id, turnId: turn.id, itemId: 'item', command: 'node --version', cwd: process.cwd(), kind: 'command' } }), 25)
-        } else if (params.input[0].text !== 'hold') {
+        } else if (!['hold', 'timeout'].includes(params.input[0].text)) {
           send({ id: 'approval-1', method: 'item/commandExecution/requestApproval', params: { threadId: thread.id, turnId: turn.id } })
           send({ method: 'item/completed', params: { threadId: thread.id, turnId: turn.id, item: { type: 'agentMessage', text: 'reply' } } })
           send({ method: 'thread/tokenUsage/updated', params: { threadId: thread.id, turnId: turn.id,
@@ -50,8 +65,8 @@ try {
   const progress = []
   let threadId
   const adapter = createCodexAppServer(process.execPath, () => directory)
-  function run(prompt, signal = new AbortController().signal, onApproval) {
-    return adapter.run({
+  function run(prompt, signal = new AbortController().signal, onApproval, selectedAdapter = adapter) {
+    return selectedAdapter.run({
       projectId: fixture, signal, prompt: 'legacy: ' + prompt,
       onApproval, onProgress(message) { progress.push(message) }, onReply: message => replies.push(message),
       session: { threadId, currentPrompt: prompt, saveThread: id => { threadId = id } },
@@ -78,11 +93,25 @@ try {
     assert.equal(command, 'node --version')
     return true
   })
+  const failures = [
+    ['limit', /Nutzungs- oder Anfragelimit/],
+    ['rate-limit', /Nutzungs- oder Anfragelimit/],
+    ['offline', /Codex-Dienst ist gestört/],
+    ['expired', /fehlenden Zugriff/],
+    ['upstream-timeout', /nicht rechtzeitig geantwortet/],
+  ]
+  for (const [prompt, expected] of failures) {
+    await assert.rejects(run(prompt))
+    assert.match(progress.at(-1), expected)
+  }
+  await assert.rejects(run('timeout', undefined, undefined, createCodexAppServer(process.execPath, () => directory, 1500)))
+  assert.match(progress.at(-1), /nicht rechtzeitig geantwortet/)
+  assert.ok(progress.every(message => !message.includes('redaction-fixture-secret')))
   const requests = (await readFile(transcript, 'utf8')).trim().split('\n').map(JSON.parse)
   assert.equal(requests.filter(request => request.method === 'thread/start').length, 1)
-  assert.equal(requests.filter(request => request.method === 'thread/resume' && request.params.threadId === threadId).length, 4)
+  assert.equal(requests.filter(request => request.method === 'thread/resume' && request.params.threadId === threadId).length, 10)
   assert.deepEqual(requests.filter(request => request.method === 'turn/start').map(request => request.params.input[0].text),
-    ['legacy: first', 'second', 'crash', 'hold', 'approval'])
+    ['legacy: first', 'second', 'crash', 'hold', 'approval', ...failures.map(([prompt]) => prompt), 'timeout'])
   assert.deepEqual(requests.find(request => request.method === 'turn/interrupt').params, { threadId, turnId: 'turn-1' })
   assert.equal(requests.filter(request => request.id === 'approval-1' && request.result?.decision === 'decline').length, 2)
   assert.equal(requests.filter(request => request.id === 'approval-accepted' && request.result?.decision === 'accept').length, 1)
@@ -95,7 +124,39 @@ try {
   const interrupted = expiring.ask('project', 'run', 'node --version', approvalController.signal)
   approvalController.abort()
   assert.equal(await interrupted, false)
-  console.log('PASS: Codex stdio, new and resumed threads, explicit interrupt, approval denial and no crash replay')
+  const upstreamRequests = []
+  let outcome
+  const gateway = createModelGateway({
+    apiKey: 'fixture-api-key-not-for-plan',
+    chatgptPlan: { model: 'fixture-model', token: async () => {
+      if (outcome === 'missing-login') throw new Error('fixture reauthentication required')
+      return 'fixture-plan-token'
+    } },
+    request: async (_url, init) => {
+      upstreamRequests.push(init.headers.get('authorization'))
+      if (outcome === 'offline') throw new TypeError('fixture connection failed')
+      if (outcome === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError')
+      return new Response(null, { status: outcome })
+    },
+  }).listen(0, '127.0.0.1')
+  try {
+    await once(gateway, 'listening')
+    const { port } = gateway.address()
+    for (const [failure, expected] of [[401, 401], [429, 429], ['offline', 502], ['timeout', 504], ['missing-login', 502]]) {
+      outcome = failure
+      const count = upstreamRequests.length
+      const response = await fetch('http://127.0.0.1:' + port + '/v1/responses', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'fixture-model', input: [] }),
+      })
+      assert.equal(response.status, expected)
+      assert.equal(upstreamRequests.length - count, outcome === 'missing-login' ? 0 : 1)
+    }
+    assert.ok(upstreamRequests.every(value => value === 'Bearer fixture-plan-token'))
+  } finally {
+    await new Promise((resolve, reject) => gateway.close(error => error ? reject(error) : resolve()))
+  }
+  console.log('PASS: Codex sessions, approvals and recovery; timeout, connection, auth and rate-limit errors without API fallback or turn replay')
 } finally {
   await rm(directory, { recursive: true, force: true })
 }

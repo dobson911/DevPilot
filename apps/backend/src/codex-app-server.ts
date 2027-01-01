@@ -20,7 +20,34 @@ function entity(value: unknown) {
   return value.id
 }
 
-export function createCodexAppServer(launcher: string, cwd: (projectId: string) => string): AgentAdapter {
+const connectionFailures = [
+  'httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts',
+] as const
+
+function turnFailure(error: unknown) {
+  const info = error && typeof error === 'object' && 'codexErrorInfo' in error ? error.codexErrorInfo : undefined
+  const cause = info && typeof info === 'object'
+    ? connectionFailures.map(key => (info as Record<string, unknown>)[key]).find(value => value && typeof value === 'object')
+    : undefined
+  const status = cause && typeof cause === 'object' && 'httpStatusCode' in cause ? cause.httpStatusCode : undefined
+  if (info === 'usageLimitExceeded' || info === 'rateLimitExceeded' || status === 429) {
+    return 'Codex meldet ein Nutzungs- oder Anfragelimit. Prüfe dein Kontingent oder versuche es später erneut.'
+  }
+  if (info === 'unauthorized' || status === 401 || status === 403) {
+    return 'Codex meldet fehlenden Zugriff. Prüfe die Codex-Verbindung in den Einstellungen.'
+  }
+  if (status === 408 || status === 504) return 'Codex hat nicht rechtzeitig geantwortet. Prüfe die Verbindung vor einem neuen Lauf.'
+  if (cause || info === 'serverOverloaded') {
+    return 'Die Verbindung zum Codex-Dienst ist gestört. Prüfe die Verbindung vor einem neuen Lauf.'
+  }
+  return 'Codex konnte den Lauf nicht abschließen. Prüfe die Verbindung und den Projektstand.'
+}
+
+export function createCodexAppServer(
+  launcher: string,
+  cwd: (projectId: string) => string,
+  timeoutMs = 300000,
+): AgentAdapter {
   if (!isAbsolute(launcher)) throw new Error('Codex worker launcher must have an absolute path.')
   return {
     id: 'codex',
@@ -44,7 +71,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
       let turnId: string | undefined
       let reply = ''
       let usage: { turnId: string; total: number } | undefined
-      let terminal: { id: string; status: unknown } | undefined
+      let terminal: { id: string; status: unknown; error?: unknown } | undefined
       let interruptSent = false
       let interruptAck: Promise<Record<string, unknown>> | undefined
       let resolveTerminal: () => void = () => {}
@@ -129,7 +156,7 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
           const id = entity(turn)
           if (turnId && turnId !== id) return
           approvalLifetime.abort()
-          terminal = { id, status: turn.status }
+          terminal = { id, status: turn.status, error: 'error' in turn ? turn.error : undefined }
           resolveTerminal()
         }
         if (method === 'item/completed' && (!turnId || params.turnId === turnId)) {
@@ -141,7 +168,12 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
       child.stdout.setEncoding('utf8').on('data', chunk => {
         try { output.push(chunk) } catch { stop(); child.kill('SIGKILL') }
       })
-      const timeout = setTimeout(() => { stop(); child.kill('SIGKILL') }, 300000)
+      let timedOut = false
+      const timeout = setTimeout(() => {
+        timedOut = true
+        stop()
+        child.kill('SIGKILL')
+      }, timeoutMs)
       request.signal.addEventListener('abort', interrupt, { once: true })
       if (request.signal.aborted) interrupt()
       try {
@@ -172,6 +204,16 @@ export function createCodexAppServer(launcher: string, cwd: (projectId: string) 
         if (terminal?.id !== turnId || terminal.status !== 'completed') throw new Error('Codex turn failed.')
         if (usage?.turnId === turnId) request.onProgress('Codex meldet Token im Thread: ' + usage.total)
         if (reply) request.onReply?.(reply)
+      } catch (error) {
+        if (!request.signal.aborted) {
+          const message = timedOut
+            ? 'Codex hat nicht rechtzeitig geantwortet. Prüfe die Verbindung vor einem neuen Lauf.'
+            : lifetime.signal.aborted
+              ? 'Die Verbindung zum Codex-Worker wurde unterbrochen. Prüfe den Projektstand vor einem neuen Lauf.'
+              : turnFailure(terminal?.error)
+          request.onProgress(message)
+        }
+        throw error
       } finally {
         clearTimeout(timeout)
         clearTimeout(interruptDeadline)
