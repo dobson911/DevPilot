@@ -342,23 +342,69 @@ try {
   await runs.getByRole('heading', { name: 'Live-Ausgabe' }).waitFor()
 
   const gitFixture = { id: 8, slug: 'fixture/private', defaultBranch: 'main', private: true }
-  await page.route('**/api/github/repositories?*', route => route.fulfill({ json: { repositories: [gitFixture], hasNext: false } }))
+  let catalogOffline = true
+  let catalogRequests = 0
+  await page.route('**/api/github/repositories?*', route => {
+    catalogRequests++
+    return catalogOffline ? route.fulfill({ status: 502, json: { code: 'GITHUB_UNAVAILABLE' } })
+      : route.fulfill({ json: { repositories: [gitFixture], hasNext: false } })
+  })
+  let emptyRepository = true
+  let featureSha = 'b'.repeat(40)
   await page.route('**/api/github/repositories/fixture/private/branches?*', route => route.fulfill({ json: {
-    id: 8, defaultBranch: 'main', branches: [{ name: 'main', sha: 'a'.repeat(40), protected: true },
-      { name: 'feature', sha: 'b'.repeat(40), protected: false }], hasNext: false,
+    id: 8, defaultBranch: 'main', branches: emptyRepository ? [] : [
+      { name: 'main', sha: 'a'.repeat(40), protected: true },
+      { name: 'feature', sha: featureSha, protected: false },
+    ], hasNext: false,
   } }))
-  let importRequest
+  const importRequests = []
   await page.route('**/api/github/import', route => {
-    importRequest = route.request().postDataJSON()
+    importRequests.push(route.request().postDataJSON())
+    if (importRequests.length === 1) return route.fulfill({ status: 409, json: {
+      code: 'GITHUB_STALE_REF', message: 'Der Branch hat sich geändert. Lade die Branches neu und wähle den Branch erneut.',
+    } })
+    if (importRequests.length === 2) return route.fulfill({ status: 502, json: {
+      code: 'GITHUB_UNAVAILABLE', message: 'GitHub ist momentan nicht erreichbar. Prüfe die Verbindung und versuche es erneut.',
+    } })
     return route.fulfill({ status: 201, json: { id } })
   })
   await navigation.getByRole('link', { name: 'Projekte' }).tap()
-  await page.getByRole('button', { name: 'fixture/private', exact: true }).tap()
-  await page.getByLabel('Branch (Standard: main)').selectOption('feature')
+  const repository = page.getByRole('button', { name: 'fixture/private', exact: true })
+  const importButton = page.getByRole('button', { name: 'Von GitHub importieren', exact: true })
+  const picker = page.getByLabel('Branch (Standard: main)')
+  await page.getByText('Repositoryliste konnte nicht geladen werden.').waitFor()
+  const failedCatalogRequests = catalogRequests
+  catalogOffline = false
+  await page.getByRole('button', { name: 'Erneut versuchen', exact: true }).tap()
+  await repository.tap()
+  assert.equal(catalogRequests, failedCatalogRequests + 1)
+  await page.getByText(/Das GitHub-Repository hat keine Branches/).waitFor()
+  assert.equal(await importButton.isEnabled(), false)
+  assert.deepEqual(importRequests, [])
+
+  emptyRepository = false
+  await repository.tap()
+  await picker.selectOption('feature')
   await page.getByText('b'.repeat(40)).waitFor()
-  await page.getByRole('button', { name: 'Von GitHub importieren' }).tap()
+  await importButton.tap()
+  await page.getByText(/Der Branch hat sich geändert/).waitFor()
+  assert.equal(await importButton.isEnabled(), false)
+  featureSha = 'c'.repeat(40)
+  await page.getByRole('button', { name: 'Branches erneut laden' }).tap()
+  await picker.waitFor()
+  assert.equal(await picker.inputValue(), '')
+  assert.equal(await importButton.isEnabled(), false)
+  assert.equal(importRequests.length, 1)
+  await picker.selectOption('feature')
+  await page.getByText(featureSha).waitFor()
+
+  await importButton.tap()
+  await page.getByText(/GitHub ist momentan nicht erreichbar/).waitFor()
+  assert.equal(importRequests.length, 2)
+  await importButton.tap()
   await page.getByRole('heading', { name: 'Browser-Abnahme' }).waitFor()
-  assert.deepEqual(importRequest, { repo: 'fixture/private', branch: 'feature', sha: 'b'.repeat(40), remoteId: 8 })
+  assert.deepEqual(importRequests, ['b'.repeat(40), featureSha, featureSha].map(sha =>
+    ({ repo: 'fixture/private', branch: 'feature', sha, remoteId: 8 })))
 
   const issueFixture = { number: 7, title: 'Mobile Issue-Probe', state: 'open', body: 'Erwartete Aktion: ' + 'Eine ausfuehrliche Issue-Beschreibung mit mehreren Woertern. '.repeat(30), labels: [] }
   await page.route('**/github/issues?*', route => route.fulfill({ json: {
