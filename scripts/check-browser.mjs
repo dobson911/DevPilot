@@ -108,7 +108,7 @@ try {
   await page.getByText('browser-model-reported-by-codex', { exact: true }).waitFor()
   await page.getByText('Es wird die erste Seite des Katalogs angezeigt.', { exact: true }).waitFor()
   assert.equal(await page.getByRole('combobox', { name: 'Codex-Modell', exact: true }).count(), 0)
-  await page.unroute('**/api/agents')
+
   await page.unroute('**/api/codex/models')
 
   const id = page.url().split('/').at(-1)
@@ -182,6 +182,32 @@ try {
   await preview.getByText('document.body.dataset.loaded', { exact: false }).waitFor()
   await preview.getByRole('button', { name: 'Datei bearbeiten' }).tap()
   await preview.locator('.cm-content:visible .cm-line span').first().waitFor()
+  await preview.locator('.cm-content:visible').press('ControlOrMeta+a')
+  await preview.getByRole('button', { name: 'Markierung als Kontext ansehen' }).tap()
+  const contextPreview = page.getByRole('region', { name: 'Code-Kontext', exact: true })
+  await contextPreview.getByText(/public\/app\.js:1-/).waitFor()
+  assert.match(await contextPreview.textContent(), /document\.body\.dataset\.loaded/)
+  assert.doesNotMatch(await contextPreview.textContent(), /FIXTURE=hidden/)
+  await contextPreview.getByRole('button', { name: /Kontext/ }).tap()
+  await page.getByText(/Code-Kontext f.r diesen Lauf/).waitFor()
+  const sentContext = []
+  const contextRoute = '**/api/projects/' + id + '/runs'
+  await page.route(contextRoute, route => {
+    sentContext.push(route.request().postDataJSON())
+    return route.fulfill({ status: 201, json: { id: 'context-fixture', status: 'completed' } })
+  })
+  await page.getByLabel('Arbeitsmodus').selectOption('ask')
+  await page.getByLabel('Aufgabe').fill('Review the selected lines.')
+  assert.deepEqual(sentContext, [])
+  const contextSent = page.waitForResponse(response => response.url().endsWith('/runs') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Agent starten' }).tap()
+  assert.equal((await contextSent).status(), 201)
+  assert.equal(sentContext.length, 1)
+  assert.match(sentContext[0].prompt, /Review the selected lines\.[\s\S]*public\/app\.js:1-[\s\S]*document\.body\.dataset\.loaded/)
+  assert.doesNotMatch(sentContext[0].prompt, /FIXTURE=hidden|\.env\.local/)
+  await page.unroute(contextRoute)
+  await page.unroute('**/api/agents')
+  await projectTabs.getByRole('link', { name: 'Dateien' }).tap()
   await preview.getByRole('button', { name: 'Abbrechen', exact: true }).tap()
 
   await files.getByLabel('Relativer Pfad der neuen Datei').fill('public/browser-created.txt')
