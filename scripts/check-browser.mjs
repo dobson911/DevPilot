@@ -351,6 +351,17 @@ try {
   await page.route('**/api/projects/' + id + '/github', route => route.fulfill({ json: {
     repository: { slug: 'fixture/private', base: 'main' }, writable: true,
   } }))
+  const reviewPath = 'public/index.html'
+  const reviewFingerprint = 'review-fingerprint'
+  await page.route('**/api/projects/' + id + '/runs/dashboard-fixture/review', route => route.fulfill({ json: {
+    review: [{ path: reviewPath, previouslyChanged: false, after: '+Updated markup', fingerprint: reviewFingerprint }],
+    verifications: [], canRestore: false,
+  } }))
+  const commits = []
+  await page.route('**/api/projects/' + reviewWorkspace + '/git', route => {
+    commits.push(route.request().postDataJSON())
+    return route.fulfill({ json: { commit: reviewCommit } })
+  })
   let pushPending = false
   let githubAccess = 'ok'
   const publications = []
@@ -411,6 +422,19 @@ try {
   await runs.getByRole('button', { name: 'Push vorbereiten' }).waitFor()
   assert.deepEqual(publications, ['push', 'reconcile'])
 
+  await runs.getByRole('checkbox', { name: /Commit/ }).check()
+  await runs.getByRole('button', { name: 'Commit-Vorschlag einsetzen' }).tap()
+  await runs.getByRole('button', { name: 'Auswahl committen' }).tap()
+  await runs.getByRole('button', { name: 'PR-Titelvorschlag einsetzen' }).tap()
+  assert.deepEqual(commits, [{
+    operation: 'commit', paths: [reviewPath], expected: { [reviewPath]: reviewFingerprint }, message: 'Update ' + reviewPath,
+  }])
+  assert.equal(await runs.locator('#github-pr-title').inputValue(), 'Update ' + reviewPath)
+  await runs.getByRole('button', { name: /Entwurfs-PR vorbereiten/ }).tap()
+  assert.deepEqual(publications, ['push', 'reconcile'])
+  await runs.getByRole('button', { name: /Entwurfs-PR best/ }).tap()
+  await runs.getByRole('button', { name: /Entwurfs-PR best/ }).waitFor({ state: 'hidden' })
+  assert.deepEqual(publications, ['push', 'reconcile', 'draft'])
   await page.setViewportSize({ width: 390, height: 800 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
   await projectTabs.getByRole('link', { name: 'Git', exact: true }).tap()
