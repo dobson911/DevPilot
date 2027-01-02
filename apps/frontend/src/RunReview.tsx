@@ -9,7 +9,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
   const [review, setReview] = useState<Change[] | null>()
   const [verifications, setVerifications] = useState<{ id: string; name: string; status: string }[]>([])
   const [selected, setSelected] = useState<string[]>([])
-  const [commitSha, setCommitSha] = useState<string>()
+  const [committed, setCommitted] = useState<{ sha: string; title: string }>()
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -58,7 +58,10 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
       })
       const result = await response.json() as { commit?: string; message?: string }
       if (!response.ok || !result.commit) throw new Error(result.message ?? 'Commit fehlgeschlagen.')
-      setCommitSha(result.commit)
+      setCommitted({
+        sha: result.commit,
+        title: selected.length === 1 ? ('Update ' + selected[0]).slice(0, 140) : 'Update ' + selected.length + ' files from agent run',
+      })
       setNotice(`Commit ${result.commit.slice(0, 7)} erstellt.`)
       setSelected([])
       setMessage('')
@@ -180,7 +183,7 @@ export default function RunReview({ projectId, workspaceId, runId, sessionId, di
         <button className="action" disabled={busy || dirty || !message.trim()}>Auswahl committen</button>
       </form>}
       {workspaceId !== projectId && <ProjectGitHub projectId={projectId} workspaceId={workspaceId}
-        updateKey={commitSha} disabled={dirty || busy} visible={visible} />}
+        updateKey={committed?.sha} draftSuggestion={committed} disabled={dirty || busy} visible={visible} />}
     </section>
   )
 }

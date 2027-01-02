@@ -166,7 +166,7 @@ export function GitHubImport({ onImport }: { onImport(id: string): void }) {
   </section>
 }
 
-export default function ProjectGitHub({ projectId, workspaceId, updateKey, disabled, visible = true }: { projectId: string; workspaceId?: string; updateKey?: string; disabled?: boolean; visible?: boolean }) {
+export default function ProjectGitHub({ projectId, workspaceId, updateKey, draftSuggestion, disabled, visible = true }: { projectId: string; workspaceId?: string; updateKey?: string; draftSuggestion?: { sha: string; title: string }; disabled?: boolean; visible?: boolean }) {
   const [repository, setRepository] = useState<{ slug: string; base: string }>()
   const [writable, setWritable] = useState(false)
   const [branch, setBranch] = useState<Branch>()
@@ -281,6 +281,8 @@ export default function ProjectGitHub({ projectId, workspaceId, updateKey, disab
       {pushed === branch.commit && <p role="status">Push bestätigt.</p>}
       <label htmlFor="github-pr-title">Titel des Pull Requests</label>
       <input id="github-pr-title" value={title} onChange={event => setTitle(event.target.value)} maxLength={140} />
+      {!title && draftSuggestion && draftSuggestion.sha === branch.commit && <button type="button" className="action" disabled={disabled || busy}
+        onClick={() => setTitle(draftSuggestion.title)}>PR-Titelvorschlag einsetzen</button>}
       <button type="button" className="action" disabled={disabled || busy || !title.trim()}
         onClick={() => setConfirmation({ action: 'draft', commit: branch.commit, branch: branch.branch })}>Entwurfs-PR vorbereiten</button>
       {confirmation && <section aria-label="GitHub-Bestätigung">

@@ -53,6 +53,8 @@ try {
         } else if (!['hold', 'timeout'].includes(params.input[0].text)) {
           setTimeout(() => {
           send({ id: 'approval-1', method: 'item/commandExecution/requestApproval', params: { threadId: thread.id, turnId: turn.id } })
+          send({ method: 'provider/newEvent', params: { threadId: thread.id, turnId: turn.id, text: 'unknown-event-marker' } })
+          send({ id: 'unknown-request', method: 'provider/newApproval', params: { threadId: thread.id, turnId: turn.id } })
           send({ method: 'item/completed', params: { threadId: thread.id, turnId: turn.id, item: { type: 'agentMessage', text: 'reply' } } })
           send({ method: 'thread/tokenUsage/updated', params: { threadId: thread.id, turnId: turn.id,
             tokenUsage: { total: { totalTokens: 42 } } } })
@@ -127,6 +129,8 @@ try {
   assert.deepEqual(requests.find(request => request.method === 'turn/interrupt').params, { threadId, turnId: 'turn-1' })
   assert.equal(requests.filter(request => request.id === 'approval-1' && request.result?.decision === 'decline').length, 2)
   assert.equal(requests.filter(request => request.id === 'approval-accepted' && request.result?.decision === 'accept').length, 1)
+  assert.equal(requests.filter(request => request.id === 'unknown-request' && request.error?.code === -32601).length, 2)
+  assert.ok(progress.every(message => !message.includes('unknown-event-marker')))
   const expiring = createRunApprovals(10)
   const expires = expiring.ask('project', 'run', 'node --version', new AbortController().signal)
   const expiredId = expiring.list('project', 'run')[0].id
